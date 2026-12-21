@@ -421,13 +421,20 @@ export async function supabaseRest<T>(
   }
 
   const url = `${baseUrl}/rest/v1/${restPath.replace(/^\/+/, "")}`;
+  // New opaque Supabase keys (sb_secret_* / sb_publishable_*) authenticate via `apikey` only
+  // (sending `Authorization: Bearer sb_secret_*` fails PostgREST JWT validation).
+  // Legacy JWT keys (eyJ*) require both `apikey` and `Authorization: Bearer`.
+  const isOpaqueKey = serviceKey.startsWith("sb_");
+  const authHeaders: Record<string, string> = isOpaqueKey
+    ? { apikey: serviceKey }
+    : { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
+
   const res = await fetchWithTimeout(
     url,
     {
       ...init,
       headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
+        ...authHeaders,
         "Content-Type": "application/json",
         ...(init.headers ?? {}),
       },
