@@ -300,7 +300,12 @@ export function saveLocalAlerts(alerts: RateAlert[]): void {
 
 export async function loadAlerts(
   deviceId: string,
-): Promise<{ alerts: RateAlert[]; mode: "supabase" | "local" }> {
+): Promise<{
+  alerts: RateAlert[];
+  mode: "supabase" | "local";
+  emailConfigured: boolean;
+  defaultEmailSet: boolean;
+}> {
   const local = readLocalAlerts();
   try {
     const res = await fetchWithTimeout(
@@ -314,21 +319,33 @@ export async function loadAlerts(
         ok?: boolean;
         mode?: "supabase" | "local";
         alerts?: RateAlert[];
+        emailConfigured?: boolean;
+        defaultEmailSet?: boolean;
       };
       if (json.ok && json.mode === "supabase" && Array.isArray(json.alerts)) {
         saveLocalAlerts(json.alerts);
-        return { alerts: json.alerts, mode: "supabase" };
+        return {
+          alerts: json.alerts,
+          mode: "supabase",
+          emailConfigured: Boolean(json.emailConfigured),
+          defaultEmailSet: Boolean(json.defaultEmailSet),
+        };
       }
     }
   } catch {
     // Graceful local fallback
   }
-  return { alerts: local, mode: "local" };
+  return { alerts: local, mode: "local", emailConfigured: false, defaultEmailSet: false };
 }
 
 export async function createAlert(
-  input: Omit<RateAlert, "id" | "createdAt">,
-): Promise<{ alert: RateAlert; mode: "supabase" | "local" }> {
+  input: Omit<RateAlert, "id" | "createdAt" | "lastNotifiedAt">,
+): Promise<{
+  alert: RateAlert;
+  mode: "supabase" | "local";
+  emailConfigured: boolean;
+  defaultEmailSet: boolean;
+}> {
   try {
     const res = await fetchWithTimeout(
       "/api/alerts",
@@ -340,22 +357,38 @@ export async function createAlert(
       6000,
     );
     const ct = res.headers.get("content-type") ?? "";
-    if (res.ok && ct.includes("application/json")) {
+    if (ct.includes("application/json")) {
       const json = (await res.json()) as {
         ok?: boolean;
+        error?: string;
         mode?: "supabase" | "local";
         alert?: RateAlert;
+        emailConfigured?: boolean;
+        defaultEmailSet?: boolean;
       };
-      if (json.ok && json.alert) {
-        return { alert: json.alert, mode: json.mode === "supabase" ? "supabase" : "local" };
+      if (!res.ok && res.status >= 400 && res.status < 500 && json.error) {
+        throw new Error(json.error);
+      }
+      if (res.ok && json.ok && json.alert) {
+        return {
+          alert: json.alert,
+          mode: json.mode === "supabase" ? "supabase" : "local",
+          emailConfigured: Boolean(json.emailConfigured),
+          defaultEmailSet: Boolean(json.defaultEmailSet),
+        };
       }
     }
-  } catch {
-    // Local fallback
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes("fetch") && err.name !== "AbortError") {
+      throw err;
+    }
+    // Local fallback when running offline / plain Vite dev
   }
 
   return {
     mode: "local",
+    emailConfigured: false,
+    defaultEmailSet: false,
     alert: {
       ...input,
       id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

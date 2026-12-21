@@ -1,3 +1,5 @@
+import nodemailer from "nodemailer";
+
 export const TROY_OZ_GRAMS = 31.1034768;
 
 export const GOLD_PURITIES = {
@@ -454,4 +456,170 @@ export async function supabaseRest<T>(
   const text = await res.text();
   if (!text) return undefined as T;
   return JSON.parse(text) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Alert Evaluation & Email Delivery (Gmail SMTP App Password or Resend API)
+// ---------------------------------------------------------------------------
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function isValidEmail(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return EMAIL_RE.test(raw.trim());
+}
+
+export function getEmailProvider(): "resend" | "smtp" | null {
+  if (process.env.RESEND_API_KEY?.trim()) {
+    return "resend";
+  }
+  if (process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()) {
+    return "smtp";
+  }
+  return null;
+}
+
+export function isEmailConfigured(): boolean {
+  return getEmailProvider() !== null;
+}
+
+export function getDefaultAlertRecipient(): string | null {
+  const candidate =
+    process.env.ALERT_TO_EMAIL?.trim() ||
+    process.env.SMTP_USER?.trim() ||
+    "";
+  return isValidEmail(candidate) ? candidate.toLowerCase() : null;
+}
+
+export function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export interface AlertRowLike {
+  kind: "fx" | "gold";
+  base_currency: string;
+  target_currency: string;
+  purity: string | null;
+  direction: "above" | "below";
+  target_value: number | string;
+}
+
+export function evaluateMarketAlert(
+  alert: AlertRowLike,
+  data: UnifiedRatesResponse,
+): { currentValue: number; targetValue: number; triggered: boolean } {
+  const targetValue = Number(alert.target_value);
+  let currentValue = 0;
+
+  if (alert.kind === "gold") {
+    const purityKey: GoldPurityKey =
+      alert.purity && alert.purity in data.metals.goldPerGramUsd
+        ? (alert.purity as GoldPurityKey)
+        : "k22";
+    const targetUsdRate = data.rates[alert.target_currency];
+    if (typeof targetUsdRate === "number" && targetUsdRate > 0) {
+      currentValue = data.metals.goldPerGramUsd[purityKey] * targetUsdRate;
+    }
+  } else {
+    const baseUsdRate = data.rates[alert.base_currency];
+    const targetUsdRate = data.rates[alert.target_currency];
+    if (
+      typeof baseUsdRate === "number" &&
+      typeof targetUsdRate === "number" &&
+      baseUsdRate > 0 &&
+      targetUsdRate > 0
+    ) {
+      currentValue = targetUsdRate / baseUsdRate;
+    }
+  }
+
+  const triggered =
+    Number.isFinite(currentValue) &&
+    currentValue > 0 &&
+    Number.isFinite(targetValue) &&
+    targetValue > 0 &&
+    (alert.direction === "above"
+      ? currentValue >= targetValue
+      : currentValue <= targetValue);
+
+  return { currentValue, targetValue, triggered };
+}
+
+export async function sendAlertEmail(params: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<{ provider: "resend" | "smtp" }> {
+  const provider = getEmailProvider();
+  if (!provider) {
+    throw new Error("Email provider is not configured (set SMTP_USER/SMTP_PASS or RESEND_API_KEY)");
+  }
+
+  if (provider === "resend") {
+    const apiKey = process.env.RESEND_API_KEY!.trim();
+    const from =
+      process.env.ALERT_FROM_EMAIL?.trim() ||
+      "RatePulse Alerts <onboarding@resend.dev>";
+
+    const res = await fetchWithTimeout(
+      "https://api.resend.com/emails",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from,
+          to: [params.to],
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+        }),
+      },
+      10000,
+    );
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`Resend API error ${res.status}: ${errText.slice(0, 200)}`);
+    }
+
+    return { provider: "resend" };
+  }
+
+  // SMTP transport (defaults to Gmail STARTTLS on smtp.gmail.com:587)
+  const host = process.env.SMTP_HOST?.trim() || "smtp.gmail.com";
+  const port = Number(process.env.SMTP_PORT || 587);
+  const secure = port === 465;
+  const user = process.env.SMTP_USER!.trim();
+  const pass = process.env.SMTP_PASS!.trim();
+  const from =
+    process.env.ALERT_FROM_EMAIL?.trim() || `RatePulse Alerts <${user}>`;
+
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 10000,
+  });
+
+  await transporter.sendMail({
+    from,
+    to: params.to,
+    subject: params.subject,
+    text: params.text,
+    html: params.html,
+  });
+
+  return { provider: "smtp" };
 }

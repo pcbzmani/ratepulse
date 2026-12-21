@@ -1,6 +1,10 @@
 import type { Config, Context } from "@netlify/functions";
 import {
+  getDefaultAlertRecipient,
+  getEmailProvider,
+  isEmailConfigured,
   isSupabaseConfigured,
+  isValidEmail,
   jsonResponse,
   optionsResponse,
   supabaseRest,
@@ -16,6 +20,8 @@ interface SupabaseAlertRow {
   direction: "above" | "below";
   target_value: number;
   label: string | null;
+  notify_email?: string | null;
+  last_notified_at?: string | null;
   created_at: string;
 }
 
@@ -35,7 +41,17 @@ function mapRow(row: SupabaseAlertRow) {
     direction: row.direction,
     targetValue: Number(row.target_value),
     label: row.label ?? undefined,
+    notifyEmail: row.notify_email ?? undefined,
+    lastNotifiedAt: row.last_notified_at ?? undefined,
     createdAt: row.created_at,
+  };
+}
+
+function getEmailMeta() {
+  return {
+    emailConfigured: isEmailConfigured(),
+    emailProvider: getEmailProvider(),
+    defaultEmailSet: Boolean(getDefaultAlertRecipient()),
   };
 }
 
@@ -54,7 +70,12 @@ export default async function handler(req: Request, _context: Context): Promise<
     }
 
     if (!isSupabaseConfigured()) {
-      return jsonResponse(req, { ok: true, mode: "local", alerts: [] }, 200, noStore);
+      return jsonResponse(
+        req,
+        { ok: true, mode: "local", alerts: [], ...getEmailMeta() },
+        200,
+        noStore,
+      );
     }
 
     try {
@@ -63,7 +84,7 @@ export default async function handler(req: Request, _context: Context): Promise<
       );
       return jsonResponse(
         req,
-        { ok: true, mode: "supabase", alerts: (rows ?? []).map(mapRow) },
+        { ok: true, mode: "supabase", alerts: (rows ?? []).map(mapRow), ...getEmailMeta() },
         200,
         noStore,
       );
@@ -89,6 +110,8 @@ export default async function handler(req: Request, _context: Context): Promise<
     const direction = String(body.direction ?? "").toLowerCase();
     const targetValue = Number(body.targetValue);
     const label = body.label ? String(body.label).trim().slice(0, 80) : null;
+    const notifyEmailRaw = body.notifyEmail ? String(body.notifyEmail).trim().toLowerCase().slice(0, 120) : "";
+    const notifyEmail = notifyEmailRaw || null;
 
     if (!DEVICE_ID_RE.test(deviceId)) {
       return jsonResponse(req, { ok: false, error: "Invalid deviceId" }, 400, noStore);
@@ -108,6 +131,9 @@ export default async function handler(req: Request, _context: Context): Promise<
     if (!Number.isFinite(targetValue) || targetValue <= 0 || targetValue > 1e12) {
       return jsonResponse(req, { ok: false, error: "targetValue must be a positive finite number" }, 400, noStore);
     }
+    if (notifyEmail && !isValidEmail(notifyEmail)) {
+      return jsonResponse(req, { ok: false, error: "Please enter a valid email address" }, 400, noStore);
+    }
 
     if (!isSupabaseConfigured()) {
       return jsonResponse(
@@ -115,6 +141,7 @@ export default async function handler(req: Request, _context: Context): Promise<
         {
           ok: true,
           mode: "local",
+          ...getEmailMeta(),
           alert: {
             id: `local-${Date.now()}`,
             deviceId,
@@ -125,6 +152,7 @@ export default async function handler(req: Request, _context: Context): Promise<
             direction,
             targetValue,
             label: label ?? undefined,
+            notifyEmail: notifyEmail ?? undefined,
             createdAt: new Date().toISOString(),
           },
         },
@@ -133,30 +161,66 @@ export default async function handler(req: Request, _context: Context): Promise<
       );
     }
 
+    const basePayload = {
+      device_id: deviceId,
+      kind,
+      base_currency: baseCurrency,
+      target_currency: targetCurrency,
+      purity: kind === "gold" ? purityRaw ?? "k22" : null,
+      direction,
+      target_value: targetValue,
+      label,
+    };
+
     try {
       const inserted = await supabaseRest<SupabaseAlertRow[]>("rate_alerts", {
         method: "POST",
         headers: { Prefer: "return=representation" },
         body: JSON.stringify({
-          device_id: deviceId,
-          kind,
-          base_currency: baseCurrency,
-          target_currency: targetCurrency,
-          purity: kind === "gold" ? purityRaw ?? "k22" : null,
-          direction,
-          target_value: targetValue,
-          label,
+          ...basePayload,
+          notify_email: notifyEmail,
         }),
       });
       const row = inserted?.[0];
       return jsonResponse(
         req,
-        { ok: true, mode: "supabase", alert: row ? mapRow(row) : null },
+        { ok: true, mode: "supabase", ...getEmailMeta(), alert: row ? mapRow(row) : null },
         201,
         noStore,
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to save alert";
+      // Backward-compatible fallback if Supabase table hasn't been migrated with notify_email yet
+      if (message.includes("notify_email")) {
+        if (!notifyEmail) {
+          try {
+            const inserted = await supabaseRest<SupabaseAlertRow[]>("rate_alerts", {
+              method: "POST",
+              headers: { Prefer: "return=representation" },
+              body: JSON.stringify(basePayload),
+            });
+            const row = inserted?.[0];
+            return jsonResponse(
+              req,
+              { ok: true, mode: "supabase", ...getEmailMeta(), alert: row ? mapRow(row) : null },
+              201,
+              noStore,
+            );
+          } catch (retryErr) {
+            const retryMsg = retryErr instanceof Error ? retryErr.message : "Failed to save alert";
+            return jsonResponse(req, { ok: false, error: retryMsg }, 502, noStore);
+          }
+        }
+        return jsonResponse(
+          req,
+          {
+            ok: false,
+            error: "Run db/migration-email-alerts.sql in Supabase SQL Editor to enable per-alert emails.",
+          },
+          400,
+          noStore,
+        );
+      }
       return jsonResponse(req, { ok: false, error: message }, 502, noStore);
     }
   }

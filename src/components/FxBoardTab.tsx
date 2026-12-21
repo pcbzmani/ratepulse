@@ -5,6 +5,7 @@ import {
   BellRing,
   Cloud,
   HardDrive,
+  Mail,
   Plus,
   Search,
   Trash2,
@@ -14,6 +15,7 @@ import { getCurrencyMeta, MAJOR_GULF_CODES } from "../data/currencies";
 import {
   formatMoney,
   formatRate,
+  formatRelativeTime,
   getCrossRate,
   getGoldPriceInCurrency,
   PURITY_INFO,
@@ -21,11 +23,16 @@ import {
 import type { GoldPurity, RateAlert, RatesPayload } from "../types/rates";
 import { CurrencySelect } from "./CurrencySelect";
 
+const ALERT_EMAIL_STORAGE_KEY = "rp_alert_email_v1";
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
 interface FxBoardTabProps {
   data: RatesPayload;
   sortedCodes: string[];
   alerts: RateAlert[];
   alertsMode: "supabase" | "local";
+  emailConfigured: boolean;
+  defaultEmailSet: boolean;
   onAddAlert: (input: {
     kind: "fx" | "gold";
     baseCurrency: string;
@@ -34,6 +41,7 @@ interface FxBoardTabProps {
     direction: "above" | "below";
     targetValue: number;
     label?: string;
+    notifyEmail?: string;
   }) => Promise<void>;
   onDeleteAlert: (id: string) => Promise<void>;
   onConvertPair: (base: string, target: string) => void;
@@ -67,6 +75,8 @@ export function FxBoardTab({
   sortedCodes,
   alerts,
   alertsMode,
+  emailConfigured,
+  defaultEmailSet,
   onAddAlert,
   onDeleteAlert,
   onConvertPair,
@@ -83,6 +93,13 @@ export function FxBoardTab({
   const [alertDirection, setAlertDirection] = useState<"above" | "below">("above");
   const [alertValue, setAlertValue] = useState<string>("");
   const [alertLabel, setAlertLabel] = useState<string>("");
+  const [alertEmail, setAlertEmail] = useState<string>(() => {
+    try {
+      return localStorage.getItem(ALERT_EMAIL_STORAGE_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [alertError, setAlertError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -123,6 +140,11 @@ export function FxBoardTab({
       setAlertError("Enter a valid positive target rate.");
       return;
     }
+    const cleanEmail = alertEmail.trim().toLowerCase();
+    if (cleanEmail && !SIMPLE_EMAIL_RE.test(cleanEmail)) {
+      setAlertError("Enter a valid email address or leave it blank.");
+      return;
+    }
     setSubmitting(true);
     try {
       await onAddAlert({
@@ -133,7 +155,15 @@ export function FxBoardTab({
         direction: alertDirection,
         targetValue: num,
         label: alertLabel.trim() || undefined,
+        notifyEmail: cleanEmail || undefined,
       });
+      if (cleanEmail) {
+        try {
+          localStorage.setItem(ALERT_EMAIL_STORAGE_KEY, cleanEmail);
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
       setAlertValue("");
       setAlertLabel("");
     } catch (err) {
@@ -162,19 +192,34 @@ export function FxBoardTab({
             </div>
           </div>
 
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-            {alertsMode === "supabase" ? (
-              <>
-                <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                Cloud Synced
-              </>
-            ) : (
-              <>
-                <HardDrive className="w-3.5 h-3.5 text-slate-500" />
-                Saved on Device
-              </>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+              {alertsMode === "supabase" ? (
+                <>
+                  <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  Cloud Synced
+                </>
+              ) : (
+                <>
+                  <HardDrive className="w-3.5 h-3.5 text-slate-500" />
+                  Saved on Device
+                </>
+              )}
+            </span>
+
+            {alertsMode === "supabase" && (
+              <span
+                className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full ${
+                  emailConfigured
+                    ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
+                    : "bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300"
+                }`}
+              >
+                <Mail className="w-3.5 h-3.5" />
+                {emailConfigured ? "Email Alerts · Hourly" : "Email Pending Setup"}
+              </span>
             )}
-          </span>
+          </div>
         </div>
 
         {/* Create Alert Form */}
@@ -284,17 +329,38 @@ export function FxBoardTab({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="relative">
+              <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="email"
+                value={alertEmail}
+                onChange={(e) => setAlertEmail(e.target.value)}
+                maxLength={120}
+                placeholder={
+                  defaultEmailSet
+                    ? "Alert email (optional — uses server default if blank)"
+                    : "Alert email (e.g. you@gmail.com)"
+                }
+                aria-label="Alert notification email"
+                className="w-full min-h-[38px] pl-8 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
             <input
               type="text"
               value={alertLabel}
               onChange={(e) => setAlertLabel(e.target.value)}
               maxLength={80}
               placeholder="Optional note (e.g. Send monthly remittance to India)"
-              className="flex-1 min-w-[200px] min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-500"
+              aria-label="Alert note"
+              className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-500"
             />
-            {alertError && <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{alertError}</p>}
           </div>
+
+          {alertError && (
+            <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{alertError}</p>
+          )}
         </form>
 
         {/* Active Alerts List */}
@@ -346,6 +412,21 @@ export function FxBoardTab({
                     {alert.label && (
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         {alert.label}
+                      </div>
+                    )}
+                    {(alert.notifyEmail || alert.lastNotifiedAt || (emailConfigured && defaultEmailSet)) && (
+                      <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        {(alert.notifyEmail || (emailConfigured && defaultEmailSet)) && (
+                          <span className="inline-flex items-center gap-1">
+                            <Mail className="w-3 h-3 text-slate-400" />
+                            {alert.notifyEmail ?? "Default alert email"}
+                          </span>
+                        )}
+                        {alert.lastNotifiedAt && (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                            · Emailed {formatRelativeTime(alert.lastNotifiedAt, Date.now())}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>

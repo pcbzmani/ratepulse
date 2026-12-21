@@ -60,6 +60,8 @@ export interface RateAlert {
   direction: "above" | "below";
   targetValue: number;
   label?: string;
+  notifyEmail?: string;
+  lastNotifiedAt?: string;
   createdAt: string;
 }
 

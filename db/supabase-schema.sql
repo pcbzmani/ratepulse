@@ -30,8 +30,14 @@ create table if not exists public.rate_alerts (
   direction text not null check (direction in ('above', 'below')),
   target_value numeric(16, 6) not null check (target_value > 0),
   label text,
+  notify_email text,
+  last_notified_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+-- Safe idempotent migration for existing tables created before email alerts
+alter table public.rate_alerts add column if not exists notify_email text;
+alter table public.rate_alerts add column if not exists last_notified_at timestamptz;
 
 create index if not exists idx_rate_alerts_device_id
   on public.rate_alerts (device_id, created_at desc);

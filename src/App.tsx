@@ -54,6 +54,8 @@ export default function App() {
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const [alerts, setAlerts] = useState<RateAlert[]>([]);
   const [alertsMode, setAlertsMode] = useState<"supabase" | "local">("local");
+  const [emailConfigured, setEmailConfigured] = useState<boolean>(false);
+  const [defaultEmailSet, setDefaultEmailSet] = useState<boolean>(false);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -100,6 +102,8 @@ export default function App() {
       if (cancelled) return;
       setAlerts(res.alerts);
       setAlertsMode(res.mode);
+      setEmailConfigured(res.emailConfigured);
+      setDefaultEmailSet(res.defaultEmailSet);
     });
     return () => {
       cancelled = true;
@@ -154,9 +158,12 @@ export default function App() {
     direction: "above" | "below";
     targetValue: number;
     label?: string;
+    notifyEmail?: string;
   }) => {
     const res = await createAlert({ ...input, deviceId });
     setAlertsMode(res.mode);
+    setEmailConfigured(res.emailConfigured);
+    setDefaultEmailSet(res.defaultEmailSet);
     setAlerts((prev) => {
       const next = [res.alert, ...prev];
       saveLocalAlerts(next);
@@ -357,6 +364,8 @@ export default function App() {
                 sortedCodes={sortedCodes}
                 alerts={alerts}
                 alertsMode={alertsMode}
+                emailConfigured={emailConfigured}
+                defaultEmailSet={defaultEmailSet}
                 onAddAlert={handleAddAlert}
                 onDeleteAlert={handleDeleteAlert}
                 onConvertPair={handleConvertPair}
