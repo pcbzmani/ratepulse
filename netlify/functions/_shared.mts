@@ -1,0 +1,450 @@
+export const TROY_OZ_GRAMS = 31.1034768;
+
+export const GOLD_PURITIES = {
+  k24: 0.999,
+  k22: 0.9167,
+  k21: 0.875,
+  k18: 0.75,
+} as const;
+
+export type GoldPurityKey = keyof typeof GOLD_PURITIES;
+
+/**
+ * Currencies officially pegged to USD (used when ECB/Frankfurter does not publish them).
+ */
+export const FIXED_USD_PEGS: Record<string, number> = {
+  USD: 1,
+  QAR: 3.64,
+  AED: 3.6725,
+  SAR: 3.75,
+  BHD: 0.376,
+  OMR: 0.3845,
+};
+
+/**
+ * Currencies supported by Frankfurter (ECB reference rates).
+ */
+export const FRANKFURTER_CURRENCIES = new Set([
+  "AUD", "BGN", "BRL", "CAD", "CHF", "CNY", "CZK", "DKK", "EUR", "GBP",
+  "HKD", "HUF", "IDR", "ILS", "INR", "ISK", "JPY", "KRW", "MXN", "MYR",
+  "NOK", "NZD", "PHP", "PLN", "RON", "SEK", "SGD", "THB", "TRY", "USD", "ZAR",
+]);
+
+const STATIC_ALLOWED_ORIGINS = [
+  "https://ratepulse-fx.netlify.app",
+  "http://localhost:5173",
+  "http://localhost:8888",
+];
+
+function normalizeOrigin(raw: string | undefined): string | null {
+  if (!raw) return null;
+  return raw.trim().replace(/\/+$/, "");
+}
+
+export function getAllowedOrigins(): Set<string> {
+  const origins = new Set<string>(STATIC_ALLOWED_ORIGINS);
+  const envUrl = normalizeOrigin(process.env.URL);
+  const deployPrime = normalizeOrigin(process.env.DEPLOY_PRIME_URL);
+  if (envUrl) origins.add(envUrl);
+  if (deployPrime) origins.add(deployPrime);
+  return origins;
+}
+
+export function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = normalizeOrigin(req.headers.get("origin") ?? undefined);
+  const allowed = getAllowedOrigins();
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    Vary: "Origin",
+  };
+
+  if (origin && allowed.has(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+
+  return headers;
+}
+
+export function jsonResponse(
+  req: Request,
+  payload: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...buildCorsHeaders(req),
+      ...extraHeaders,
+    },
+  });
+}
+
+export function optionsResponse(req: Request): Response {
+  return new Response(null, {
+    status: 204,
+    headers: buildCorsHeaders(req),
+  });
+}
+
+export async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 8000,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface YahooChartPoint {
+  date: string;
+  close: number;
+}
+
+export interface YahooQuoteResult {
+  price: number;
+  changePct: number | null;
+  points: YahooChartPoint[];
+}
+
+export async function fetchYahooChart(
+  symbol: string,
+  range: "5d" | "1mo" | "3mo" = "5d",
+  timeoutMs = 5000,
+): Promise<YahooQuoteResult | null> {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d`;
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          Accept: "application/json",
+        },
+      },
+      timeoutMs,
+    );
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      chart?: {
+        result?: Array<{
+          meta?: {
+            regularMarketPrice?: number;
+            previousClose?: number;
+            chartPreviousClose?: number;
+          };
+          timestamp?: number[];
+          indicators?: {
+            quote?: Array<{
+              close?: Array<number | null>;
+            }>;
+          };
+        }>;
+      };
+    };
+
+    const result = data.chart?.result?.[0];
+    if (!result) return null;
+
+    const timestamps = result.timestamp ?? [];
+    const closes = result.indicators?.quote?.[0]?.close ?? [];
+    const pointsMap = new Map<string, number>();
+
+    for (let i = 0; i < timestamps.length; i += 1) {
+      const ts = timestamps[i];
+      const val = closes[i];
+      if (typeof ts === "number" && typeof val === "number" && Number.isFinite(val) && val > 0) {
+        const isoDate = new Date(ts * 1000).toISOString().slice(0, 10);
+        pointsMap.set(isoDate, val);
+      }
+    }
+
+    const points: YahooChartPoint[] = Array.from(pointsMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, close]) => ({ date, close }));
+
+    const regularPrice = result.meta?.regularMarketPrice;
+    const latestClose = points.length > 0 ? points[points.length - 1].close : undefined;
+    const price =
+      typeof regularPrice === "number" && Number.isFinite(regularPrice) && regularPrice > 0
+        ? regularPrice
+        : latestClose;
+
+    if (!price || !Number.isFinite(price)) return null;
+
+    let prevClose: number | null = null;
+    if (points.length >= 2) {
+      prevClose = points[points.length - 2].close;
+    } else if (typeof result.meta?.previousClose === "number" && result.meta.previousClose > 0) {
+      prevClose = result.meta.previousClose;
+    } else if (typeof result.meta?.chartPreviousClose === "number" && result.meta.chartPreviousClose > 0) {
+      prevClose = result.meta.chartPreviousClose;
+    }
+
+    const changePct =
+      prevClose && prevClose > 0
+        ? Number((((price - prevClose) / prevClose) * 100).toFixed(3))
+        : null;
+
+    return { price, changePct, points };
+  } catch {
+    return null;
+  }
+}
+
+export interface FxFetchResult {
+  fxSource: string;
+  rates: Record<string, number>;
+  changes24h: Record<string, number>;
+}
+
+const YAHOO_FX_CHANGE_SYMBOLS: Array<{ key: string; symbol: string }> = [
+  { key: "INR", symbol: "INR=X" },
+  { key: "EUR", symbol: "EUR=X" },
+  { key: "GBP", symbol: "GBP=X" },
+  { key: "AED", symbol: "AED=X" },
+  { key: "SAR", symbol: "SAR=X" },
+  { key: "SGD", symbol: "SGD=X" },
+  { key: "JPY", symbol: "JPY=X" },
+  { key: "QAR", symbol: "QAR=X" },
+];
+
+export async function fetchLiveFx(): Promise<FxFetchResult> {
+  let rates: Record<string, number> | null = null;
+  let fxSource = "open.er-api.com";
+
+  try {
+    const res = await fetchWithTimeout("https://open.er-api.com/v6/latest/USD", {}, 7000);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        result?: string;
+        rates?: Record<string, number>;
+      };
+      if (data.result === "success" && data.rates && Object.keys(data.rates).length > 50) {
+        rates = { ...data.rates, USD: 1 };
+      }
+    }
+  } catch {
+    // Fall through to Frankfurter fallback
+  }
+
+  if (!rates) {
+    fxSource = "frankfurter.dev";
+    const res = await fetchWithTimeout("https://api.frankfurter.dev/v1/latest?base=USD", {}, 7000);
+    if (!res.ok) {
+      throw new Error(`FX providers failed (Frankfurter HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as { rates?: Record<string, number> };
+    if (!data.rates) {
+      throw new Error("FX fallback returned empty rates");
+    }
+    rates = {
+      ...FIXED_USD_PEGS,
+      ...data.rates,
+      USD: 1,
+    };
+  }
+
+  // Enrich key pairs with 24h percentage changes from Yahoo Finance (non-fatal if blocked/slow)
+  const changes24h: Record<string, number> = {};
+  const settled = await Promise.allSettled(
+    YAHOO_FX_CHANGE_SYMBOLS.map(async ({ key, symbol }) => {
+      const quote = await fetchYahooChart(symbol, "5d", 3500);
+      if (quote && quote.changePct !== null) {
+        return { key, changePct: quote.changePct };
+      }
+      return null;
+    }),
+  );
+
+  for (const item of settled) {
+    if (item.status === "fulfilled" && item.value) {
+      changes24h[item.value.key] = item.value.changePct;
+    }
+  }
+
+  if (typeof changes24h.INR === "number") {
+    const qarDelta = changes24h.QAR ?? 0;
+    const ratio = (1 + changes24h.INR / 100) / (1 + qarDelta / 100) - 1;
+    changes24h.QAR_INR = Number((ratio * 100).toFixed(3));
+  }
+
+  return { fxSource, rates, changes24h };
+}
+
+export interface MetalsData {
+  metalSource: string;
+  goldUsdOz: number;
+  silverUsdOz: number;
+  goldChangePct: number | null;
+  silverChangePct: number | null;
+  goldPerGramUsd: {
+    k24: number;
+    k22: number;
+    k21: number;
+    k18: number;
+  };
+  silverPerGramUsd: number;
+}
+
+async function fetchGoldApiPrice(symbol: "XAU" | "XAG"): Promise<number | null> {
+  try {
+    const res = await fetchWithTimeout(`https://api.gold-api.com/price/${symbol}`, {}, 6000);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { price?: number };
+    return typeof data.price === "number" && Number.isFinite(data.price) && data.price > 0
+      ? data.price
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function computeMetalPerGram(goldUsdOz: number, silverUsdOz: number) {
+  const goldPureGram = goldUsdOz / TROY_OZ_GRAMS;
+  return {
+    goldPerGramUsd: {
+      k24: Number((goldPureGram * GOLD_PURITIES.k24).toFixed(4)),
+      k22: Number((goldPureGram * GOLD_PURITIES.k22).toFixed(4)),
+      k21: Number((goldPureGram * GOLD_PURITIES.k21).toFixed(4)),
+      k18: Number((goldPureGram * GOLD_PURITIES.k18).toFixed(4)),
+    },
+    silverPerGramUsd: Number(((silverUsdOz / TROY_OZ_GRAMS) * 0.999).toFixed(4)),
+  };
+}
+
+export async function fetchLiveMetals(): Promise<MetalsData> {
+  const [xauApi, xagApi, xauYahoo, xagYahoo] = await Promise.all([
+    fetchGoldApiPrice("XAU"),
+    fetchGoldApiPrice("XAG"),
+    fetchYahooChart("GC=F", "5d", 5000),
+    fetchYahooChart("SI=F", "5d", 5000),
+  ]);
+
+  const goldUsdOz = xauApi ?? xauYahoo?.price ?? null;
+  const silverUsdOz = xagApi ?? xagYahoo?.price ?? null;
+
+  if (!goldUsdOz || !silverUsdOz) {
+    throw new Error("Unable to fetch live Gold/Silver spot prices from upstream providers");
+  }
+
+  const metalSource = xauApi && xagApi ? "gold-api.com" : "yahoo-finance";
+  const perGram = computeMetalPerGram(goldUsdOz, silverUsdOz);
+
+  return {
+    metalSource,
+    goldUsdOz: Number(goldUsdOz.toFixed(2)),
+    silverUsdOz: Number(silverUsdOz.toFixed(3)),
+    goldChangePct: xauYahoo?.changePct ?? null,
+    silverChangePct: xagYahoo?.changePct ?? null,
+    ...perGram,
+  };
+}
+
+export interface UnifiedRatesResponse {
+  ok: true;
+  updatedAt: string;
+  fxSource: string;
+  metalSource: string;
+  base: "USD";
+  rates: Record<string, number>;
+  changes24h: Record<string, number>;
+  metals: {
+    goldUsdOz: number;
+    silverUsdOz: number;
+    goldChangePct: number | null;
+    silverChangePct: number | null;
+    goldPerGramUsd: {
+      k24: number;
+      k22: number;
+      k21: number;
+      k18: number;
+    };
+    silverPerGramUsd: number;
+  };
+  supabaseConnected: boolean;
+}
+
+export async function fetchUnifiedMarketData(): Promise<UnifiedRatesResponse> {
+  const [fx, metals] = await Promise.all([fetchLiveFx(), fetchLiveMetals()]);
+
+  return {
+    ok: true,
+    updatedAt: new Date().toISOString(),
+    fxSource: fx.fxSource,
+    metalSource: metals.metalSource,
+    base: "USD",
+    rates: fx.rates,
+    changes24h: fx.changes24h,
+    metals: {
+      goldUsdOz: metals.goldUsdOz,
+      silverUsdOz: metals.silverUsdOz,
+      goldChangePct: metals.goldChangePct,
+      silverChangePct: metals.silverChangePct,
+      goldPerGramUsd: metals.goldPerGramUsd,
+      silverPerGramUsd: metals.silverPerGramUsd,
+    },
+    supabaseConnected: isSupabaseConfigured(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Lightweight Supabase Postgres REST Helper (zero extra npm dependencies)
+// ---------------------------------------------------------------------------
+
+export function isSupabaseConfigured(): boolean {
+  return Boolean(
+    process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
+  );
+}
+
+export async function supabaseRest<T>(
+  restPath: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const baseUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "");
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+
+  if (!baseUrl || !serviceKey) {
+    throw new Error("Supabase is not configured");
+  }
+
+  const url = `${baseUrl}/rest/v1/${restPath.replace(/^\/+/, "")}`;
+  const res = await fetchWithTimeout(
+    url,
+    {
+      ...init,
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        "Content-Type": "application/json",
+        ...(init.headers ?? {}),
+      },
+    },
+    6000,
+  );
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Supabase REST error ${res.status}: ${text.slice(0, 200)}`);
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  if (!text) return undefined as T;
+  return JSON.parse(text) as T;
+}

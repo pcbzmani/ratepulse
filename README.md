@@ -1,0 +1,98 @@
+# RatePulse — Live Currency Converter, Gold & Silver Rates & Global FX Board
+
+**Live App:** [https://ratepulse-fx.netlify.app/](https://ratepulse-fx.netlify.app/)
+
+RatePulse is a fast, mobile-first financial utility built with **React 18, TypeScript, Tailwind CSS v4, Netlify Functions v2 (Durable CDN Cache), and optional Free Supabase Postgres**. It defaults immediately to **QAR ↔ INR** and **24K / 22K / 21K / 18K Gold in INR & QAR**, while supporting **150+ global currencies**, remittance spread simulation, jewellery bill estimation, interactive 7D/30D/90D trend charts, and live target rate alerts.
+
+---
+
+## Features
+
+- **Multi-Currency Converter (`QAR ↔ INR` & 150+ Currencies)**
+  - Instant mid-market conversion with quick amount chips (`100` to `10,000`), 1-tap swap, searchable currency picker with country flags, and 1-tap copy.
+  - **Multi-Currency Watchlist** persisted in `localStorage` (`INR`, `QAR`, `USD`, `AED`, `SAR`, `EUR`, `GBP`, `SGD` + custom pins).
+  - **Remittance & Bank Spread Simulator** to calculate real landed payout after exchange-house margin (`0%–3%`) and flat transfer fees.
+  - **Interactive 7D / 30D / 90D FX Trend Chart** with hover/tap daily inspection and High/Low/Average summary.
+- **Live Gold & Silver Bullion Board**
+  - Real-time international spot converted to **24K (99.9%)**, **22K (91.6%)**, **21K (87.5% Gulf)**, **18K (75%)**, and **Silver (999)**.
+  - Instant toggles across **INR, QAR, AED, USD & 150+ currencies** and weights (**1g, 8g Pavan, 10g, 100g, 1 troy oz**), with side-by-side INR & QAR comparisons.
+  - **Jewellery Bill Calculator** (weight, purity, making charges %, and India 3% GST / Qatar 0% / UAE 5% VAT presets).
+  - **Interactive 7D / 30D / 90D Gold Trend Chart** (`24K` & `22K`).
+- **Global FX Board & Target Rate Alerts**
+  - Compare any base currency against **Major & Gulf (25)** or **All 150+ Currencies** with 1-tap conversion handoff.
+  - Create **Target Rate Alerts** for FX pairs or Gold/gram thresholds (`above` / `below`) with live **`Triggered!`** badges, automatic `localStorage` persistence, and optional Supabase cloud sync.
+- **Offline-Resilient & Accessible Design**
+  - Clean, 100% static UI in **Light & Dark themes** (`rp_theme` FOUC-free bootstrap), generous touch targets, and fixed mobile bottom navigation.
+
+---
+
+## Architecture
+
+```text
+Browser (React 18 + Vite 6 + Tailwind CSS v4)
+   │
+   ├── GET /api/rates    ──▶ Netlify Function (Durable CDN Cache: 60s + 300s SWR)
+   │                            ├── open.er-api.com (primary FX, 160+ currencies)
+   │                            ├── frankfurter.dev (fallback FX + ECB historical series)
+   │                            ├── api.gold-api.com (primary XAU/XAG spot)
+   │                            └── Yahoo Finance v8 (24h deltas + GC=F / SI=F fallback)
+   │
+   ├── GET /api/history  ──▶ Netlify Function (Durable CDN Cache: 30m + 1h SWR)
+   │                            └── Supabase rate_snapshots → Frankfurter (+ USD peg) / Yahoo GC=F
+   │
+   ├── /api/alerts       ──▶ Netlify Function (GET / POST / DELETE)
+   │                            └── Supabase rate_alerts (graceful localStorage fallback if unset)
+   │
+   └── snapshot-cron     ──▶ Scheduled Netlify Function (every 6h: "0 */6 * * *")
+                                └── Persists FX + Gold/Silver snapshots to Supabase Postgres
+```
+
+---
+
+## Free Upstream Data Providers (Zero Paid API Keys)
+
+| Feed | Primary Provider | Fallback / Enrichment |
+| :--- | :--- | :--- |
+| **Live FX (160+ currencies)** | `open.er-api.com/v6/latest/USD` | `api.frankfurter.dev/v1/latest?base=USD` + official USD pegs (`QAR`, `AED`, `SAR`, `BHD`, `OMR`) |
+| **Live Gold & Silver Spot** | `api.gold-api.com/price/XAU` & `XAG` | Yahoo Finance v8 (`GC=F`, `SI=F`) + 24h change % |
+| **Historical FX & Gold** | Supabase `rate_snapshots` (when configured) | `api.frankfurter.dev` (with QAR `3.64` USD peg math) & Yahoo Finance v8 |
+
+---
+
+## Optional 3-Step Free Supabase Postgres Setup
+
+RatePulse works out of the box on Netlify with **zero database setup** (using Netlify Durable CDN Cache + `localStorage`). To enable automated 6-hourly historical snapshots and cloud-synced target alerts:
+
+1. **Create a free Supabase project** at [supabase.com](https://supabase.com/) and open the **SQL Editor**.
+2. **Run [`db/supabase-schema.sql`](./db/supabase-schema.sql)** to create `rate_snapshots`, `rate_alerts`, `user_watchlists`, indexes, and RLS policies.
+3. **Add two environment variables** in **Netlify Dashboard → Site Configuration → Environment Variables** (see `.env.example`):
+   - `SUPABASE_URL` — your Supabase project URL (`https://<ref>.supabase.co`)
+   - `SUPABASE_SERVICE_ROLE_KEY` — your Supabase `service_role` key (server-side only; never exposed to the browser)
+
+Redeploy your Netlify site and `/api/rates`, `/api/history`, `/api/alerts`, and `snapshot-cron` will automatically connect to Postgres.
+
+---
+
+## Local Development
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Run frontend with Vite (includes automatic browser fallback when Netlify Functions aren't running)
+npm run dev
+
+# Or run full stack locally with Netlify CLI (serves /api/* functions + frontend together)
+npx netlify dev
+
+# 3. Typecheck frontend + Netlify Functions & build production bundle
+npm run typecheck
+npm run typecheck:functions
+npm run build
+```
+
+---
+
+## Author
+
+Built by **[Manikandan Muthiah](https://manikandanmuthiah.com/)** · [Portfolio](https://manikandanmuthiah.netlify.app/)

@@ -1,0 +1,17 @@
+{
+  "name": "RatePulse — Live FX & Gold Rates",
+  "short_name": "RatePulse",
+  "description": "Real-time currency converter, live 24K/22K/21K/18K gold & silver rates, and global FX board.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#059669",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
