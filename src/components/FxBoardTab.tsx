@@ -25,6 +25,34 @@ import { CurrencySelect } from "./CurrencySelect";
 
 const ALERT_EMAIL_STORAGE_KEY = "rp_alert_email_v1";
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const MAX_ALERT_EMAILS = 5;
+
+function parseClientEmailList(raw: string): {
+  emails: string[];
+  invalid: string[];
+  tooMany: boolean;
+} {
+  if (!raw.trim()) return { emails: [], invalid: [], tooMany: false };
+  const unique = Array.from(
+    new Set(
+      raw
+        .split(/[,;\s]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+  const emails: string[] = [];
+  const invalid: string[] = [];
+  for (const item of unique) {
+    if (SIMPLE_EMAIL_RE.test(item)) emails.push(item);
+    else invalid.push(item);
+  }
+  return {
+    emails: emails.slice(0, MAX_ALERT_EMAILS),
+    invalid,
+    tooMany: emails.length > MAX_ALERT_EMAILS,
+  };
+}
 
 interface FxBoardTabProps {
   data: RatesPayload;
@@ -140,11 +168,16 @@ export function FxBoardTab({
       setAlertError("Enter a valid positive target rate.");
       return;
     }
-    const cleanEmail = alertEmail.trim().toLowerCase();
-    if (cleanEmail && !SIMPLE_EMAIL_RE.test(cleanEmail)) {
-      setAlertError("Enter a valid email address or leave it blank.");
+    const parsed = parseClientEmailList(alertEmail);
+    if (parsed.invalid.length > 0) {
+      setAlertError(`Invalid email address: ${parsed.invalid[0]}`);
       return;
     }
+    if (parsed.tooMany) {
+      setAlertError(`You can enter up to ${MAX_ALERT_EMAILS} comma-separated emails.`);
+      return;
+    }
+    const cleanEmail = parsed.emails.join(", ");
     setSubmitting(true);
     try {
       await onAddAlert({
@@ -187,7 +220,7 @@ export function FxBoardTab({
                 Target Rate Alerts
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Track FX pairs or 22K/24K gold targets and spot triggered opportunities live
+                Checks once daily (7:00 AM Doha / 9:30 AM IST) and sends a one-time email to the recipient(s) you set
               </p>
             </div>
           </div>
@@ -216,7 +249,7 @@ export function FxBoardTab({
                 }`}
               >
                 <Mail className="w-3.5 h-3.5" />
-                {emailConfigured ? "Email Alerts · Hourly" : "Email Pending Setup"}
+                {emailConfigured ? "Email Alerts · Daily (1×)" : "Email Pending Setup"}
               </span>
             )}
           </div>
@@ -333,16 +366,17 @@ export function FxBoardTab({
             <div className="relative">
               <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="email"
+                type="text"
+                inputMode="email"
                 value={alertEmail}
                 onChange={(e) => setAlertEmail(e.target.value)}
-                maxLength={120}
+                maxLength={320}
                 placeholder={
                   defaultEmailSet
-                    ? "Alert email (optional — uses server default if blank)"
-                    : "Alert email (e.g. you@gmail.com)"
+                    ? "Your email(s), comma-separated (optional)"
+                    : "Your email(s), e.g. you@gmail.com, wife@gmail.com"
                 }
-                aria-label="Alert notification email"
+                aria-label="Alert notification email addresses"
                 className="w-full min-h-[38px] pl-8 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -397,7 +431,12 @@ export function FxBoardTab({
                           ? formatMoney(alert.targetValue, alert.targetCurrency, 2)
                           : formatRate(alert.targetValue)}
                       </span>
-                      {triggered ? (
+                      {alert.lastNotifiedAt ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                          <Mail className="w-3 h-3" />
+                          Sent · Done
+                        </span>
+                      ) : triggered ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
                           <BellRing className="w-3 h-3" />
                           Triggered!

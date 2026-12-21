@@ -463,10 +463,42 @@ export async function supabaseRest<T>(
 // ---------------------------------------------------------------------------
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+export const MAX_ALERT_RECIPIENTS = 5;
 
 export function isValidEmail(raw: string | null | undefined): boolean {
   if (!raw) return false;
   return EMAIL_RE.test(raw.trim());
+}
+
+export function parseEmailList(
+  raw: string | null | undefined,
+  maxEmails = MAX_ALERT_RECIPIENTS,
+): { emails: string[]; invalid: string[]; tooMany: boolean } {
+  if (!raw || !raw.trim()) {
+    return { emails: [], invalid: [], tooMany: false };
+  }
+  const parts = raw
+    .split(/[,;\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  const unique = Array.from(new Set(parts));
+  const emails: string[] = [];
+  const invalid: string[] = [];
+
+  for (const item of unique) {
+    if (isValidEmail(item)) {
+      emails.push(item);
+    } else {
+      invalid.push(item);
+    }
+  }
+
+  return {
+    emails: emails.slice(0, maxEmails),
+    invalid,
+    tooMany: emails.length > maxEmails,
+  };
 }
 
 export function getEmailProvider(): "resend" | "smtp" | null {
@@ -483,12 +515,11 @@ export function isEmailConfigured(): boolean {
   return getEmailProvider() !== null;
 }
 
-export function getDefaultAlertRecipient(): string | null {
-  const candidate =
-    process.env.ALERT_TO_EMAIL?.trim() ||
-    process.env.SMTP_USER?.trim() ||
-    "";
-  return isValidEmail(candidate) ? candidate.toLowerCase() : null;
+export function getDefaultAlertRecipients(): string[] {
+  const fromEnv = parseEmailList(process.env.ALERT_TO_EMAIL, MAX_ALERT_RECIPIENTS).emails;
+  if (fromEnv.length > 0) return fromEnv;
+  const fallback = parseEmailList(process.env.SMTP_USER, 1).emails;
+  return fallback;
 }
 
 export function escapeHtml(input: string): string {
@@ -551,7 +582,7 @@ export function evaluateMarketAlert(
 }
 
 export async function sendAlertEmail(params: {
-  to: string;
+  to: string | string[];
   subject: string;
   html: string;
   text: string;
@@ -559,6 +590,14 @@ export async function sendAlertEmail(params: {
   const provider = getEmailProvider();
   if (!provider) {
     throw new Error("Email provider is not configured (set SMTP_USER/SMTP_PASS or RESEND_API_KEY)");
+  }
+
+  const recipients = (Array.isArray(params.to) ? params.to : parseEmailList(params.to).emails)
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => isValidEmail(e));
+
+  if (recipients.length === 0) {
+    throw new Error("No valid recipient email addresses provided");
   }
 
   if (provider === "resend") {
@@ -577,7 +616,7 @@ export async function sendAlertEmail(params: {
         },
         body: JSON.stringify({
           from,
-          to: [params.to],
+          to: recipients,
           subject: params.subject,
           html: params.html,
           text: params.text,
@@ -615,7 +654,7 @@ export async function sendAlertEmail(params: {
 
   await transporter.sendMail({
     from,
-    to: params.to,
+    to: recipients.join(", "),
     subject: params.subject,
     text: params.text,
     html: params.html,

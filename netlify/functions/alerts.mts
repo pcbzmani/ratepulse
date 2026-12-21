@@ -1,12 +1,13 @@
 import type { Config, Context } from "@netlify/functions";
 import {
-  getDefaultAlertRecipient,
+  getDefaultAlertRecipients,
   getEmailProvider,
   isEmailConfigured,
   isSupabaseConfigured,
-  isValidEmail,
   jsonResponse,
+  MAX_ALERT_RECIPIENTS,
   optionsResponse,
+  parseEmailList,
   supabaseRest,
 } from "./_shared.mts";
 
@@ -51,7 +52,7 @@ function getEmailMeta() {
   return {
     emailConfigured: isEmailConfigured(),
     emailProvider: getEmailProvider(),
-    defaultEmailSet: Boolean(getDefaultAlertRecipient()),
+    defaultEmailSet: getDefaultAlertRecipients().length > 0,
   };
 }
 
@@ -110,8 +111,9 @@ export default async function handler(req: Request, _context: Context): Promise<
     const direction = String(body.direction ?? "").toLowerCase();
     const targetValue = Number(body.targetValue);
     const label = body.label ? String(body.label).trim().slice(0, 80) : null;
-    const notifyEmailRaw = body.notifyEmail ? String(body.notifyEmail).trim().toLowerCase().slice(0, 120) : "";
-    const notifyEmail = notifyEmailRaw || null;
+    const notifyEmailRaw = body.notifyEmail ? String(body.notifyEmail).trim().slice(0, 320) : "";
+    const parsedEmails = parseEmailList(notifyEmailRaw, MAX_ALERT_RECIPIENTS);
+    const notifyEmail = parsedEmails.emails.length > 0 ? parsedEmails.emails.join(", ") : null;
 
     if (!DEVICE_ID_RE.test(deviceId)) {
       return jsonResponse(req, { ok: false, error: "Invalid deviceId" }, 400, noStore);
@@ -131,8 +133,21 @@ export default async function handler(req: Request, _context: Context): Promise<
     if (!Number.isFinite(targetValue) || targetValue <= 0 || targetValue > 1e12) {
       return jsonResponse(req, { ok: false, error: "targetValue must be a positive finite number" }, 400, noStore);
     }
-    if (notifyEmail && !isValidEmail(notifyEmail)) {
-      return jsonResponse(req, { ok: false, error: "Please enter a valid email address" }, 400, noStore);
+    if (parsedEmails.invalid.length > 0) {
+      return jsonResponse(
+        req,
+        { ok: false, error: `Invalid email address: ${parsedEmails.invalid[0]}` },
+        400,
+        noStore,
+      );
+    }
+    if (parsedEmails.tooMany) {
+      return jsonResponse(
+        req,
+        { ok: false, error: `You can add at most ${MAX_ALERT_RECIPIENTS} emails per alert` },
+        400,
+        noStore,
+      );
     }
 
     if (!isSupabaseConfigured()) {

@@ -43,9 +43,9 @@ Browser (React 18 + Vite 6 + Tailwind CSS v4)
    ├── /api/alerts       ──▶ Netlify Function (GET / POST / DELETE)
    │                            └── Supabase rate_alerts (graceful localStorage fallback if unset)
    │
-   └── snapshot-cron     ──▶ Scheduled Netlify Function (every 1h: "0 * * * *")
-                                ├── Persists 6-hourly FX + Gold/Silver snapshots to Supabase Postgres
-                                └── Evaluates rate_alerts hourly & emails triggered targets (24h cooldown)
+   └── snapshot-cron     ──▶ Scheduled Netlify Function (once daily at 04:00 UTC: "0 4 * * *")
+                                ├── Persists daily FX + Gold/Silver snapshot to Supabase Postgres
+                                └── Evaluates un-notified rate_alerts once daily & emails each user once
 ```
 
 ---
@@ -72,12 +72,13 @@ RatePulse works out of the box on Netlify with **zero database setup** (using Ne
 
 Redeploy your Netlify site and `/api/rates`, `/api/history`, `/api/alerts`, and `snapshot-cron` will automatically connect to Postgres.
 
-### Optional: Hourly Background Email Alerts
+### Optional: Daily One-Time Email Alerts
 
-Once Supabase is connected, enable automatic hourly email notifications for triggered alerts by adding **either** your free Gmail App Password **or** a Resend API key in **Netlify → Environment Variables**:
+Once Supabase is connected, enable automatic **once-daily** email notifications (checked at 04:00 UTC / 07:00 AM Doha / 09:30 AM IST; each alert fires once and never repeats) by adding **either** your free Gmail App Password **or** a Resend API key in **Netlify → Environment Variables**:
 
-- **Option A — Gmail SMTP (Free):** `SMTP_USER` (your Gmail), `SMTP_PASS` (16-char Gmail App Password), and optionally `ALERT_TO_EMAIL` (default recipient if an alert leaves its email blank).
-- **Option B — Resend API (Free 3,000/mo):** `RESEND_API_KEY` and `ALERT_TO_EMAIL` (plus optional `ALERT_FROM_EMAIL`).
+- **Option A — Gmail SMTP (Free):** `SMTP_USER` (your Gmail), `SMTP_PASS` (16-char Gmail App Password), and optionally `ALERT_TO_EMAIL` (supports comma-separated multiple fallback emails like `me@gmail.com, family@gmail.com`).
+- **Option B — Resend API (Free 3,000/mo):** `RESEND_API_KEY` and optional `ALERT_TO_EMAIL` (plus optional `ALERT_FROM_EMAIL`).
+- Each user creating an alert can enter **their own email (or multiple comma-separated emails)** directly in the alert form so alerts go straight to whoever created them.
 
 If your `rate_alerts` table was created earlier, run [`db/migration-email-alerts.sql`](./db/migration-email-alerts.sql) once in the Supabase SQL Editor to add `notify_email` and `last_notified_at`.
 
