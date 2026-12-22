@@ -4,6 +4,7 @@ import { getCurrencyMeta } from "../data/currencies";
 import {
   formatMoney,
   formatNumber,
+  getCrossRate,
   getGoldPriceInCurrency,
   getSilverPriceInCurrency,
   PURITY_INFO,
@@ -48,7 +49,22 @@ export function GoldTab({ data, sortedCodes }: GoldTabProps) {
     const subtotal = metalValue + makingValue;
     const taxValue = subtotal * (tax / 100);
     const grandTotal = subtotal + taxValue;
-    return { grams, ratePerGram, metalValue, makingValue, taxValue, grandTotal, making, tax };
+    const grandTotalQar =
+      currency === "QAR" ? grandTotal : grandTotal * getCrossRate(data.rates, currency, "QAR");
+    const grandTotalInr =
+      currency === "INR" ? grandTotal : grandTotal * getCrossRate(data.rates, currency, "INR");
+    return {
+      grams,
+      ratePerGram,
+      metalValue,
+      makingValue,
+      taxValue,
+      grandTotal,
+      grandTotalQar,
+      grandTotalInr,
+      making,
+      tax,
+    };
   }, [data, weightInput, calcPurity, makingPct, taxPct, currency]);
 
   const handleCurrencyPick = (code: string) => {
@@ -291,17 +307,47 @@ export function GoldTab({ data, sortedCodes }: GoldTabProps) {
 
       {/* Jewellery Bill Calculator */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6">
-        <div className="flex items-center gap-2.5 mb-4">
-          <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
-            <Calculator className="w-5 h-5" />
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <Calculator className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Jewellery Bill Calculator ({currency})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Calculate exact showroom price including making charges & VAT / GST
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              Jewellery Bill Calculator ({currency})
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Calculate exact showroom price including making charges & VAT / GST
-            </p>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {QUICK_CURRENCIES.map((code) => {
+              const m = getCurrencyMeta(code);
+              const active = currency === code;
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => handleCurrencyPick(code)}
+                  className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors ${
+                    active
+                      ? "bg-amber-600 text-white"
+                      : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  {m.flag} {code}
+                </button>
+              );
+            })}
+            <CurrencySelect
+              value={currency}
+              codes={sortedCodes}
+              onChange={handleCurrencyPick}
+              label="Bill Calculator Currency"
+              compact
+            />
           </div>
         </div>
 
@@ -416,24 +462,36 @@ export function GoldTab({ data, sortedCodes }: GoldTabProps) {
                 <div className="flex flex-wrap gap-1.5 mt-1.5">
                   <button
                     type="button"
-                    onClick={() => setTaxPct("3")}
-                    className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                    onClick={() => handleCurrencyPick("INR")}
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                      currency === "INR" && taxPct === "3"
+                        ? "bg-amber-600 text-white"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    }`}
                   >
-                    3% India
+                    3% India (INR)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTaxPct("0")}
-                    className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                    onClick={() => handleCurrencyPick("QAR")}
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                      currency === "QAR" && taxPct === "0"
+                        ? "bg-amber-600 text-white"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    }`}
                   >
-                    0% Qatar
+                    0% Qatar (QAR)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTaxPct("5")}
-                    className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+                    onClick={() => handleCurrencyPick("AED")}
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                      currency === "AED" && taxPct === "5"
+                        ? "bg-amber-600 text-white"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    }`}
                   >
-                    5% UAE
+                    5% UAE (AED)
                   </button>
                 </div>
               </div>
@@ -486,6 +544,14 @@ export function GoldTab({ data, sortedCodes }: GoldTabProps) {
                 <span className="text-2xl sm:text-3xl font-extrabold text-amber-700 dark:text-amber-400 tabular-nums">
                   {formatMoney(bill.grandTotal, currency, 2)}
                 </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 mt-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                {currency !== "QAR" && (
+                  <span>🇶🇦 ≈ {formatMoney(bill.grandTotalQar, "QAR", 2)}</span>
+                )}
+                {currency !== "INR" && (
+                  <span>🇮🇳 ≈ {formatMoney(bill.grandTotalInr, "INR", 2)}</span>
+                )}
               </div>
               <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1.5">
                 Based on live international bullion spot. Retail showroom premiums & local duties may vary.
