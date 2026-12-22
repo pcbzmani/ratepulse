@@ -298,30 +298,61 @@ export function saveLocalAlerts(alerts: RateAlert[]): void {
   }
 }
 
-export async function loadAlerts(
-  deviceId: string,
-): Promise<{
+import type { PublicAuthConfig } from "./supabaseAuth";
+
+export interface AlertsLoadResult {
   alerts: RateAlert[];
-  mode: "supabase" | "local";
+  mode: "supabase" | "local" | "auth_required";
   emailConfigured: boolean;
   defaultEmailSet: boolean;
-}> {
+  authConfig: PublicAuthConfig;
+  authRequired: boolean;
+  canAddExtraEmails: boolean;
+}
+
+function buildAuthHeaders(accessToken?: string): Record<string, string> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+  return headers;
+}
+
+export async function loadAlerts(
+  deviceId: string,
+  accessToken?: string,
+): Promise<AlertsLoadResult> {
   const local = readLocalAlerts();
   try {
     const res = await fetchWithTimeout(
       `/api/alerts?deviceId=${encodeURIComponent(deviceId)}`,
-      { headers: { Accept: "application/json" } },
+      { headers: buildAuthHeaders(accessToken) },
       6000,
     );
     const ct = res.headers.get("content-type") ?? "";
     if (res.ok && ct.includes("application/json")) {
       const json = (await res.json()) as {
         ok?: boolean;
-        mode?: "supabase" | "local";
+        mode?: "supabase" | "local" | "auth_required";
+        authRequired?: boolean;
         alerts?: RateAlert[];
         emailConfigured?: boolean;
         defaultEmailSet?: boolean;
+        authConfig?: PublicAuthConfig;
+        canAddExtraEmails?: boolean;
       };
+      const authConfig: PublicAuthConfig = json.authConfig ?? { enabled: false };
+      if (json.ok && json.mode === "auth_required") {
+        return {
+          alerts: [],
+          mode: "auth_required",
+          emailConfigured: Boolean(json.emailConfigured),
+          defaultEmailSet: Boolean(json.defaultEmailSet),
+          authConfig,
+          authRequired: true,
+          canAddExtraEmails: false,
+        };
+      }
       if (json.ok && json.mode === "supabase" && Array.isArray(json.alerts)) {
         saveLocalAlerts(json.alerts);
         return {
@@ -329,29 +360,42 @@ export async function loadAlerts(
           mode: "supabase",
           emailConfigured: Boolean(json.emailConfigured),
           defaultEmailSet: Boolean(json.defaultEmailSet),
+          authConfig,
+          authRequired: false,
+          canAddExtraEmails: Boolean(json.canAddExtraEmails),
         };
       }
     }
   } catch {
     // Graceful local fallback
   }
-  return { alerts: local, mode: "local", emailConfigured: false, defaultEmailSet: false };
+  return {
+    alerts: local,
+    mode: "local",
+    emailConfigured: false,
+    defaultEmailSet: false,
+    authConfig: { enabled: false },
+    authRequired: false,
+    canAddExtraEmails: false,
+  };
 }
 
 export async function createAlert(
   input: Omit<RateAlert, "id" | "createdAt" | "lastNotifiedAt">,
+  accessToken?: string,
 ): Promise<{
   alert: RateAlert;
   mode: "supabase" | "local";
   emailConfigured: boolean;
   defaultEmailSet: boolean;
+  canAddExtraEmails: boolean;
 }> {
   try {
     const res = await fetchWithTimeout(
       "/api/alerts",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", ...buildAuthHeaders(accessToken) },
         body: JSON.stringify(input),
       },
       6000,
@@ -365,6 +409,7 @@ export async function createAlert(
         alert?: RateAlert;
         emailConfigured?: boolean;
         defaultEmailSet?: boolean;
+        canAddExtraEmails?: boolean;
       };
       if (!res.ok && res.status >= 400 && res.status < 500 && json.error) {
         throw new Error(json.error);
@@ -375,6 +420,7 @@ export async function createAlert(
           mode: json.mode === "supabase" ? "supabase" : "local",
           emailConfigured: Boolean(json.emailConfigured),
           defaultEmailSet: Boolean(json.defaultEmailSet),
+          canAddExtraEmails: Boolean(json.canAddExtraEmails),
         };
       }
     }
@@ -389,6 +435,7 @@ export async function createAlert(
     mode: "local",
     emailConfigured: false,
     defaultEmailSet: false,
+    canAddExtraEmails: false,
     alert: {
       ...input,
       id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -397,12 +444,16 @@ export async function createAlert(
   };
 }
 
-export async function removeAlert(id: string, deviceId: string): Promise<void> {
+export async function removeAlert(
+  id: string,
+  deviceId: string,
+  accessToken?: string,
+): Promise<void> {
   if (id.startsWith("local-")) return;
   try {
     await fetchWithTimeout(
       `/api/alerts?id=${encodeURIComponent(id)}&deviceId=${encodeURIComponent(deviceId)}`,
-      { method: "DELETE" },
+      { method: "DELETE", headers: buildAuthHeaders(accessToken) },
       6000,
     );
   } catch {
@@ -410,7 +461,10 @@ export async function removeAlert(id: string, deviceId: string): Promise<void> {
   }
 }
 
-export async function checkAndSendAlertEmails(deviceId: string): Promise<{
+export async function checkAndSendAlertEmails(
+  deviceId: string,
+  accessToken?: string,
+): Promise<{
   ok: boolean;
   emailsSent: number;
   alertsTriggered: number;
@@ -421,7 +475,7 @@ export async function checkAndSendAlertEmails(deviceId: string): Promise<{
     "/api/alerts",
     {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", ...buildAuthHeaders(accessToken) },
       body: JSON.stringify({ action: "check", deviceId }),
     },
     15000,

@@ -57,7 +57,7 @@ export function buildCorsHeaders(req: Request): Record<string, string> {
   const allowed = getAllowedOrigins();
   const headers: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
     Vary: "Origin",
   };
 
@@ -411,6 +411,103 @@ export function isSupabaseConfigured(): boolean {
   );
 }
 
+export interface PublicSupabaseAuthConfig {
+  enabled: boolean;
+  url?: string;
+  anonKey?: string;
+}
+
+export function getPublicSupabaseAuthConfig(): PublicSupabaseAuthConfig {
+  const url = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "") ?? "";
+  const anonKey = (
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ""
+  ).trim();
+
+  if (!url || !anonKey) {
+    return { enabled: false };
+  }
+  return { enabled: true, url, anonKey };
+}
+
+export interface AuthenticatedSupabaseUser {
+  id: string;
+  email: string;
+  name?: string;
+}
+
+export async function verifySupabaseAuthUser(
+  req: Request,
+): Promise<AuthenticatedSupabaseUser | null> {
+  const authHeader = req.headers.get("authorization") ?? "";
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token || token.length < 20) {
+    return null;
+  }
+
+  const baseUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "");
+  const apiKey =
+    (
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      ""
+    ).trim();
+
+  if (!baseUrl || !apiKey) {
+    return null;
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      `${baseUrl}/auth/v1/user`,
+      {
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      6000,
+    );
+    if (!res.ok) return null;
+
+    const user = (await res.json()) as {
+      id?: string;
+      email?: string;
+      user_metadata?: { full_name?: string; name?: string };
+    };
+    const id = user.id?.trim();
+    const email = user.email?.trim().toLowerCase();
+    if (!id || !email || !isValidEmail(email)) {
+      return null;
+    }
+
+    return {
+      id,
+      email,
+      name: user.user_metadata?.full_name || user.user_metadata?.name || undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isOwnerEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  const ownerSet = new Set<string>([
+    ...parseEmailList(process.env.SMTP_USER, 1).emails,
+    ...parseEmailList(process.env.ALERT_TO_EMAIL, MAX_ALERT_RECIPIENTS).emails,
+  ]);
+  return ownerSet.has(normalized);
+}
+
 export async function supabaseRest<T>(
   restPath: string,
   init: RequestInit = {},
@@ -666,6 +763,7 @@ export async function sendAlertEmail(params: {
 export interface StoredAlertRow {
   id: string;
   device_id: string;
+  user_id?: string | null;
   kind: "fx" | "gold";
   base_currency: string;
   target_currency: string;
@@ -785,6 +883,7 @@ export function buildAlertEmail(params: {
 export async function processDueAlertEmails(params: {
   data: UnifiedRatesResponse;
   deviceId?: string;
+  userId?: string;
 }): Promise<{
   alertsChecked: number;
   alertsTriggered: number;
@@ -792,7 +891,7 @@ export async function processDueAlertEmails(params: {
   emailErrors: number;
   errorMessages: string[];
 }> {
-  const { data, deviceId } = params;
+  const { data, deviceId, userId } = params;
   let alertsChecked = 0;
   let alertsTriggered = 0;
   let emailsSent = 0;
@@ -802,9 +901,11 @@ export async function processDueAlertEmails(params: {
   const emailEnabled = isEmailConfigured();
   const defaultRecipients = getDefaultAlertRecipients();
 
-  const query = deviceId
-    ? `rate_alerts?device_id=eq.${encodeURIComponent(deviceId)}&select=*&order=created_at.desc&limit=50`
-    : "rate_alerts?select=*&order=created_at.desc&limit=500";
+  const query = userId
+    ? `rate_alerts?user_id=eq.${encodeURIComponent(userId)}&select=*&order=created_at.desc&limit=50`
+    : deviceId
+      ? `rate_alerts?device_id=eq.${encodeURIComponent(deviceId)}&select=*&order=created_at.desc&limit=50`
+      : "rate_alerts?select=*&order=created_at.desc&limit=500";
 
   const alerts = (await supabaseRest<StoredAlertRow[]>(query)) ?? [];
   alertsChecked = alerts.length;

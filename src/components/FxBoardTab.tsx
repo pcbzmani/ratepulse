@@ -1,14 +1,18 @@
 import { useMemo, useState } from "react";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   ArrowRightLeft,
   Bell,
   BellRing,
   Cloud,
   HardDrive,
+  Lock,
+  LogOut,
   Mail,
   Plus,
   Search,
   Send,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
@@ -22,6 +26,7 @@ import {
   PURITY_INFO,
 } from "../lib/format";
 import type { GoldPurity, RateAlert, RatesPayload } from "../types/rates";
+import { AuthCard } from "./AuthCard";
 import { CurrencySelect } from "./CurrencySelect";
 
 const ALERT_EMAIL_STORAGE_KEY = "rp_alert_email_v1";
@@ -59,9 +64,14 @@ interface FxBoardTabProps {
   data: RatesPayload;
   sortedCodes: string[];
   alerts: RateAlert[];
-  alertsMode: "supabase" | "local";
+  alertsMode: "supabase" | "local" | "auth_required";
   emailConfigured: boolean;
   defaultEmailSet: boolean;
+  authEnabled: boolean;
+  supabaseClient: SupabaseClient | null;
+  userEmail: string | null;
+  canAddExtraEmails: boolean;
+  onSignOut: () => Promise<void>;
   onAddAlert: (input: {
     kind: "fx" | "gold";
     baseCurrency: string;
@@ -112,6 +122,11 @@ export function FxBoardTab({
   alertsMode,
   emailConfigured,
   defaultEmailSet,
+  authEnabled,
+  supabaseClient,
+  userEmail,
+  canAddExtraEmails,
+  onSignOut,
   onAddAlert,
   onDeleteAlert,
   onCheckAlertEmails,
@@ -221,7 +236,10 @@ export function FxBoardTab({
       setAlertError("Enter a valid positive target rate.");
       return;
     }
-    const parsed = parseClientEmailList(alertEmail);
+    const parsed =
+      authEnabled && userEmail && !canAddExtraEmails
+        ? { emails: [userEmail], invalid: [], tooMany: false }
+        : parseClientEmailList(alertEmail);
     if (parsed.invalid.length > 0) {
       setAlertError(`Invalid email address: ${parsed.invalid[0]}`);
       return;
@@ -280,10 +298,15 @@ export function FxBoardTab({
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-              {alertsMode === "supabase" ? (
+              {alertsMode === "auth_required" ? (
+                <>
+                  <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  Sign In Required
+                </>
+              ) : alertsMode === "supabase" ? (
                 <>
                   <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  Cloud Synced
+                  {userEmail ? "Private Cloud Synced" : "Cloud Synced"}
                 </>
               ) : (
                 <>
@@ -293,7 +316,20 @@ export function FxBoardTab({
               )}
             </span>
 
-            {alertsMode === "supabase" && (
+            {userEmail && (
+              <button
+                type="button"
+                onClick={() => void onSignOut()}
+                title="Sign out"
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="max-w-[160px] truncate">{userEmail}</span>
+                <LogOut className="w-3 h-3" />
+              </button>
+            )}
+
+            {(alertsMode === "supabase" || alertsMode === "auth_required") && (
               <span
                 className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full ${
                   emailConfigured
@@ -336,6 +372,11 @@ export function FxBoardTab({
           </div>
         )}
 
+        {/* Sign-In Gate when Supabase Auth is active and user is not signed in */}
+        {authEnabled && !userEmail && supabaseClient ? (
+          <AuthCard supabase={supabaseClient} />
+        ) : (
+        <>
         {/* Create Alert Form */}
         <form
           onSubmit={handleSubmitAlert}
@@ -444,23 +485,34 @@ export function FxBoardTab({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div className="relative">
-              <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                inputMode="email"
-                value={alertEmail}
-                onChange={(e) => setAlertEmail(e.target.value)}
-                maxLength={320}
-                placeholder={
-                  defaultEmailSet
-                    ? "Your email(s), comma-separated (optional)"
-                    : "Your email(s), e.g. you@gmail.com, wife@gmail.com"
-                }
-                aria-label="Alert notification email addresses"
-                className="w-full min-h-[38px] pl-8 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
+            {authEnabled && userEmail && !canAddExtraEmails ? (
+              <div className="flex items-center gap-2 min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900/70 text-xs text-slate-600 dark:text-slate-300">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="truncate">
+                  Verified alert inbox: <strong className="text-slate-900 dark:text-white">{userEmail}</strong>
+                </span>
+              </div>
+            ) : (
+              <div className="relative">
+                <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  inputMode="email"
+                  value={alertEmail}
+                  onChange={(e) => setAlertEmail(e.target.value)}
+                  maxLength={320}
+                  placeholder={
+                    userEmail
+                      ? `${userEmail} (add comma-separated family emails if needed)`
+                      : defaultEmailSet
+                        ? "Your email(s), comma-separated (optional)"
+                        : "Your email(s), e.g. you@gmail.com, wife@gmail.com"
+                  }
+                  aria-label="Alert notification email addresses"
+                  className="w-full min-h-[38px] pl-8 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            )}
 
             <input
               type="text"
@@ -574,6 +626,8 @@ export function FxBoardTab({
               );
             })}
           </div>
+        )}
+        </>
         )}
       </section>
 

@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { Session } from "@supabase/supabase-js";
 import {
   Activity,
   AlertCircle,
   ArrowLeftRight,
   Coins,
   Globe2,
+  LogIn,
+  LogOut,
   Moon,
   RefreshCw,
   Sun,
   Timer,
+  User,
+  X,
 } from "lucide-react";
 import { getSortedCurrencyCodes } from "./data/currencies";
 import { formatRelativeTime, getOrCreateDeviceId } from "./lib/format";
@@ -21,7 +26,13 @@ import {
   removeAlert,
   saveLocalAlerts,
 } from "./lib/ratesApi";
+import {
+  getEnvAuthConfig,
+  getOrCreateSupabaseClient,
+  type PublicAuthConfig,
+} from "./lib/supabaseAuth";
 import type { GoldPurity, RateAlert, RatesPayload, TabId } from "./types/rates";
+import { AuthCard } from "./components/AuthCard";
 import { ConverterTab } from "./components/ConverterTab";
 import { GoldTab } from "./components/GoldTab";
 import { evaluateAlert, FxBoardTab } from "./components/FxBoardTab";
@@ -54,9 +65,21 @@ export default function App() {
 
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const [alerts, setAlerts] = useState<RateAlert[]>([]);
-  const [alertsMode, setAlertsMode] = useState<"supabase" | "local">("local");
+  const [alertsMode, setAlertsMode] = useState<"supabase" | "local" | "auth_required">("local");
   const [emailConfigured, setEmailConfigured] = useState<boolean>(false);
   const [defaultEmailSet, setDefaultEmailSet] = useState<boolean>(false);
+  const [canAddExtraEmails, setCanAddExtraEmails] = useState<boolean>(false);
+
+  const [authConfig, setAuthConfig] = useState<PublicAuthConfig>(() => getEnvAuthConfig());
+  const [session, setSession] = useState<Session | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
+
+  const supabaseClient = useMemo(
+    () => getOrCreateSupabaseClient(authConfig),
+    [authConfig],
+  );
+  const accessToken = session?.access_token;
+  const userEmail = session?.user?.email ?? null;
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -96,20 +119,49 @@ export default function App() {
     void refreshRates(true);
   }, [refreshRates]);
 
-  // Load alerts once on mount
+  // Subscribe to Supabase Auth session whenever authConfig becomes available
+  useEffect(() => {
+    if (!supabaseClient) return;
+    let mounted = true;
+    supabaseClient.auth.getSession().then(({ data: sessionData }) => {
+      if (mounted) {
+        setSession(sessionData.session ?? null);
+      }
+    });
+    const {
+      data: { subscription },
+    } = supabaseClient.auth.onAuthStateChange((_event, nextSession) => {
+      if (mounted) {
+        setSession(nextSession ?? null);
+        if (nextSession) {
+          setShowAuthModal(false);
+        }
+      }
+    });
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, [supabaseClient]);
+
+  // Load alerts on mount and whenever auth session changes
   useEffect(() => {
     let cancelled = false;
-    loadAlerts(deviceId).then((res) => {
+    loadAlerts(deviceId, accessToken).then((res) => {
       if (cancelled) return;
       setAlerts(res.alerts);
       setAlertsMode(res.mode);
       setEmailConfigured(res.emailConfigured);
       setDefaultEmailSet(res.defaultEmailSet);
+      setCanAddExtraEmails(res.canAddExtraEmails);
+      if (res.authConfig.enabled && !authConfig.enabled) {
+        setAuthConfig(res.authConfig);
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [deviceId]);
+  }, [deviceId, accessToken, authConfig.enabled]);
 
   // Auto-refresh every 60s when toggled on
   useEffect(() => {
@@ -162,10 +214,11 @@ export default function App() {
     label?: string;
     notifyEmail?: string;
   }) => {
-    const res = await createAlert({ ...input, deviceId });
+    const res = await createAlert({ ...input, deviceId }, accessToken);
     setAlertsMode(res.mode);
     setEmailConfigured(res.emailConfigured);
     setDefaultEmailSet(res.defaultEmailSet);
+    setCanAddExtraEmails(res.canAddExtraEmails);
     setAlerts((prev) => {
       const next = [res.alert, ...prev];
       saveLocalAlerts(next);
@@ -179,15 +232,21 @@ export default function App() {
       saveLocalAlerts(next);
       return next;
     });
-    await removeAlert(id, deviceId);
+    await removeAlert(id, deviceId, accessToken);
   };
 
   const handleCheckAlertEmails = async () => {
-    const res = await checkAndSendAlertEmails(deviceId);
+    const res = await checkAndSendAlertEmails(deviceId, accessToken);
     if (Array.isArray(res.alerts)) {
       setAlerts(res.alerts);
     }
     return res;
+  };
+
+  const handleSignOut = async () => {
+    if (!supabaseClient) return;
+    await supabaseClient.auth.signOut();
+    setAlerts([]);
   };
 
   const tabs: Array<{ id: TabId; label: string; shortLabel: string; icon: typeof ArrowLeftRight }> = [
@@ -265,7 +324,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAutoRefresh((v) => !v)}
-              title="Toggle automatic 60-second refresh"
+              title={
+                autoRefresh
+                  ? "Auto-refresh every 60s is ON (click to pause)"
+                  : "Auto-refresh every 60s is OFF (click to enable)"
+              }
+              aria-label="Toggle automatic 60-second rate refresh"
               aria-pressed={autoRefresh}
               className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 rounded-xl border text-xs font-semibold transition-colors ${
                 autoRefresh
@@ -274,8 +338,33 @@ export default function App() {
               }`}
             >
               <Timer className="w-4 h-4" />
-              <span className="hidden xs:inline">Auto-60s</span>
+              <span className="hidden sm:inline">Auto 60s</span>
             </button>
+
+            {authConfig.enabled && supabaseClient && (
+              userEmail ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  title={`Signed in as ${userEmail} — click to sign out`}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  <User className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="hidden md:inline max-w-[130px] truncate">{userEmail}</span>
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowAuthModal(true)}
+                  title="Sign in for private cross-device rate alerts"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>Sign In</span>
+                </button>
+              )
+            )}
 
             <button
               type="button"
@@ -376,6 +465,11 @@ export default function App() {
                 alertsMode={alertsMode}
                 emailConfigured={emailConfigured}
                 defaultEmailSet={defaultEmailSet}
+                authEnabled={authConfig.enabled}
+                supabaseClient={supabaseClient}
+                userEmail={userEmail}
+                canAddExtraEmails={canAddExtraEmails}
+                onSignOut={handleSignOut}
                 onAddAlert={handleAddAlert}
                 onDeleteAlert={handleDeleteAlert}
                 onCheckAlertEmails={handleCheckAlertEmails}
@@ -432,6 +526,41 @@ export default function App() {
           </p>
         </footer>
       </main>
+
+      {/* Sign-In Modal (when opened from header) */}
+      {showAuthModal && supabaseClient && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Sign in to RatePulse"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60"
+          onClick={() => setShowAuthModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-sm font-bold text-slate-900 dark:text-white">
+                RatePulse Account
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAuthModal(false)}
+                aria-label="Close sign in dialog"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <AuthCard
+              supabase={supabaseClient}
+              compact
+              onSuccess={() => setShowAuthModal(false)}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Fixed Mobile Bottom Navigation Bar */}
       <nav

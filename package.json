@@ -12,6 +12,7 @@
     "typecheck:functions": "tsc -p tsconfig.functions.json --noEmit"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
     "lucide-react": "^0.475.0",
     "nodemailer": "^10.6.10",
     "react": "^18.3.1",

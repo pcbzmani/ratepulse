@@ -80,7 +80,15 @@ Once Supabase is connected, enable automatic **once-daily** email notifications 
 - **Option B — Resend API (Free 3,000/mo):** `RESEND_API_KEY` and optional `ALERT_TO_EMAIL` (plus optional `ALERT_FROM_EMAIL`).
 - Each user creating an alert can enter **their own email (or multiple comma-separated emails)** directly in the alert form so alerts go straight to whoever created them.
 
-If your `rate_alerts` table was created earlier, run [`db/migration-email-alerts.sql`](./db/migration-email-alerts.sql) once in the Supabase SQL Editor to add `notify_email` and `last_notified_at`.
+If your `rate_alerts` table was created earlier, run [`db/migration-email-alerts.sql`](./db/migration-email-alerts.sql) and [`db/migration-user-auth.sql`](./db/migration-user-auth.sql) in the Supabase SQL Editor.
+
+### Optional: Individual User Login (Supabase Auth)
+
+To restrict alerts strictly per signed-in user (preventing anyone from viewing, editing, or spamming another email address, and syncing alerts across phone + laptop):
+
+1. Run [`db/migration-user-auth.sql`](./db/migration-user-auth.sql) once in Supabase SQL Editor.
+2. Add your public `SUPABASE_ANON_KEY` (`sb_publishable_*`) in **Netlify → Environment Variables** and redeploy.
+3. In **Supabase → Authentication → URL Configuration**, set Site URL to `https://ratepulse-fx.netlify.app` and add `https://ratepulse-fx.netlify.app/**` to Redirect URLs. (Email OTP / Magic Link works immediately; enable Google provider optionally for 1-tap Google Sign-In.)
 
 ---
 

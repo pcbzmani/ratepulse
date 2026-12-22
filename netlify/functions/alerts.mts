@@ -3,7 +3,9 @@ import {
   fetchUnifiedMarketData,
   getDefaultAlertRecipients,
   getEmailProvider,
+  getPublicSupabaseAuthConfig,
   isEmailConfigured,
+  isOwnerEmail,
   isSupabaseConfigured,
   jsonResponse,
   MAX_ALERT_RECIPIENTS,
@@ -11,11 +13,13 @@ import {
   parseEmailList,
   processDueAlertEmails,
   supabaseRest,
+  verifySupabaseAuthUser,
 } from "./_shared.mts";
 
 interface SupabaseAlertRow {
   id: string;
   device_id: string;
+  user_id?: string | null;
   kind: "fx" | "gold";
   base_currency: string;
   target_currency: string;
@@ -37,6 +41,7 @@ function mapRow(row: SupabaseAlertRow) {
   return {
     id: row.id,
     deviceId: row.device_id,
+    userId: row.user_id ?? undefined,
     kind: row.kind,
     baseCurrency: row.base_currency,
     targetCurrency: row.target_currency,
@@ -50,11 +55,14 @@ function mapRow(row: SupabaseAlertRow) {
   };
 }
 
-function getEmailMeta() {
+function getSharedMeta(authUserEmail?: string | null) {
+  const authConfig = getPublicSupabaseAuthConfig();
   return {
     emailConfigured: isEmailConfigured(),
     emailProvider: getEmailProvider(),
     defaultEmailSet: getDefaultAlertRecipients().length > 0,
+    authConfig,
+    canAddExtraEmails: authUserEmail ? isOwnerEmail(authUserEmail) : false,
   };
 }
 
@@ -65,20 +73,96 @@ export default async function handler(req: Request, _context: Context): Promise<
 
   const noStore = { "Cache-Control": "no-store" };
   const url = new URL(req.url);
+  const authConfig = getPublicSupabaseAuthConfig();
+  const authEnabled = authConfig.enabled;
+  const authUser = authEnabled ? await verifySupabaseAuthUser(req) : null;
 
+  // -------------------------------------------------------------------------
+  // GET /api/alerts
+  // -------------------------------------------------------------------------
   if (req.method === "GET") {
     const deviceId = url.searchParams.get("deviceId")?.trim() ?? "";
-    if (!DEVICE_ID_RE.test(deviceId)) {
-      return jsonResponse(req, { ok: false, error: "Invalid deviceId" }, 400, noStore);
-    }
 
     if (!isSupabaseConfigured()) {
       return jsonResponse(
         req,
-        { ok: true, mode: "local", alerts: [], ...getEmailMeta() },
+        { ok: true, mode: "local", alerts: [], ...getSharedMeta() },
         200,
         noStore,
       );
+    }
+
+    // When Supabase Auth is enabled, require sign-in to load personal cloud alerts
+    if (authEnabled) {
+      if (!authUser) {
+        return jsonResponse(
+          req,
+          {
+            ok: true,
+            mode: "auth_required",
+            authRequired: true,
+            alerts: [],
+            ...getSharedMeta(),
+          },
+          200,
+          noStore,
+        );
+      }
+
+      try {
+        // Seamless migration: claim any pre-login alerts created on this browser for this user
+        if (DEVICE_ID_RE.test(deviceId)) {
+          try {
+            await supabaseRest(
+              `rate_alerts?device_id=eq.${encodeURIComponent(deviceId)}&user_id=is.null`,
+              {
+                method: "PATCH",
+                headers: { Prefer: "return=minimal" },
+                body: JSON.stringify({ user_id: authUser.id }),
+              },
+            );
+          } catch {
+            // Non-fatal if user_id column isn't migrated yet
+          }
+        }
+
+        const rows = await supabaseRest<SupabaseAlertRow[]>(
+          `rate_alerts?user_id=eq.${encodeURIComponent(authUser.id)}&order=created_at.desc&limit=50`,
+        );
+        return jsonResponse(
+          req,
+          {
+            ok: true,
+            mode: "supabase",
+            authenticated: true,
+            userEmail: authUser.email,
+            alerts: (rows ?? []).map(mapRow),
+            ...getSharedMeta(authUser.email),
+          },
+          200,
+          noStore,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Failed to load alerts";
+        if (message.includes("user_id")) {
+          return jsonResponse(
+            req,
+            {
+              ok: false,
+              error: "Run db/migration-user-auth.sql in Supabase SQL Editor to enable user accounts.",
+              ...getSharedMeta(authUser.email),
+            },
+            400,
+            noStore,
+          );
+        }
+        return jsonResponse(req, { ok: false, error: message }, 502, noStore);
+      }
+    }
+
+    // Legacy device-scoped mode (when SUPABASE_ANON_KEY is not configured yet)
+    if (!DEVICE_ID_RE.test(deviceId)) {
+      return jsonResponse(req, { ok: false, error: "Invalid deviceId" }, 400, noStore);
     }
 
     try {
@@ -87,7 +171,7 @@ export default async function handler(req: Request, _context: Context): Promise<
       );
       return jsonResponse(
         req,
-        { ok: true, mode: "supabase", alerts: (rows ?? []).map(mapRow), ...getEmailMeta() },
+        { ok: true, mode: "supabase", alerts: (rows ?? []).map(mapRow), ...getSharedMeta() },
         200,
         noStore,
       );
@@ -97,6 +181,9 @@ export default async function handler(req: Request, _context: Context): Promise<
     }
   }
 
+  // -------------------------------------------------------------------------
+  // POST /api/alerts (create alert OR action="check")
+  // -------------------------------------------------------------------------
   if (req.method === "POST") {
     let body: Record<string, unknown>;
     try {
@@ -105,20 +192,29 @@ export default async function handler(req: Request, _context: Context): Promise<
       return jsonResponse(req, { ok: false, error: "Invalid JSON body" }, 400, noStore);
     }
 
+    if (authEnabled && !authUser) {
+      return jsonResponse(
+        req,
+        {
+          ok: false,
+          authRequired: true,
+          error: "Please sign in to create or send personal rate alerts.",
+          ...getSharedMeta(),
+        },
+        401,
+        noStore,
+      );
+    }
+
     const deviceId = String(body.deviceId ?? "").trim();
 
-    // On-demand check for this device's triggered un-notified alerts (still strictly one-time)
+    // On-demand check for this user's/device's triggered un-notified alerts (strictly one-time)
     if (body.action === "check") {
-      if (!DEVICE_ID_RE.test(deviceId)) {
+      if (!authEnabled && !DEVICE_ID_RE.test(deviceId)) {
         return jsonResponse(req, { ok: false, error: "Invalid deviceId" }, 400, noStore);
       }
       if (!isSupabaseConfigured()) {
-        return jsonResponse(
-          req,
-          { ok: false, error: "Cloud storage is not connected" },
-          400,
-          noStore,
-        );
+        return jsonResponse(req, { ok: false, error: "Cloud storage is not connected" }, 400, noStore);
       }
       if (!isEmailConfigured()) {
         return jsonResponse(
@@ -131,16 +227,21 @@ export default async function handler(req: Request, _context: Context): Promise<
 
       try {
         const data = await fetchUnifiedMarketData();
-        const result = await processDueAlertEmails({ data, deviceId });
-        const updatedRows = await supabaseRest<SupabaseAlertRow[]>(
-          `rate_alerts?device_id=eq.${encodeURIComponent(deviceId)}&order=created_at.desc&limit=50`,
-        );
+        const result = authUser
+          ? await processDueAlertEmails({ data, userId: authUser.id })
+          : await processDueAlertEmails({ data, deviceId });
+
+        const reloadQuery = authUser
+          ? `rate_alerts?user_id=eq.${encodeURIComponent(authUser.id)}&order=created_at.desc&limit=50`
+          : `rate_alerts?device_id=eq.${encodeURIComponent(deviceId)}&order=created_at.desc&limit=50`;
+
+        const updatedRows = await supabaseRest<SupabaseAlertRow[]>(reloadQuery);
         return jsonResponse(
           req,
           {
             ok: result.emailErrors === 0,
             mode: "supabase",
-            ...getEmailMeta(),
+            ...getSharedMeta(authUser?.email),
             alertsChecked: result.alertsChecked,
             alertsTriggered: result.alertsTriggered,
             emailsSent: result.emailsSent,
@@ -165,8 +266,6 @@ export default async function handler(req: Request, _context: Context): Promise<
     const targetValue = Number(body.targetValue);
     const label = body.label ? String(body.label).trim().slice(0, 80) : null;
     const notifyEmailRaw = body.notifyEmail ? String(body.notifyEmail).trim().slice(0, 320) : "";
-    const parsedEmails = parseEmailList(notifyEmailRaw, MAX_ALERT_RECIPIENTS);
-    const notifyEmail = parsedEmails.emails.length > 0 ? parsedEmails.emails.join(", ") : null;
 
     if (!DEVICE_ID_RE.test(deviceId)) {
       return jsonResponse(req, { ok: false, error: "Invalid deviceId" }, 400, noStore);
@@ -186,21 +285,33 @@ export default async function handler(req: Request, _context: Context): Promise<
     if (!Number.isFinite(targetValue) || targetValue <= 0 || targetValue > 1e12) {
       return jsonResponse(req, { ok: false, error: "targetValue must be a positive finite number" }, 400, noStore);
     }
-    if (parsedEmails.invalid.length > 0) {
-      return jsonResponse(
-        req,
-        { ok: false, error: `Invalid email address: ${parsedEmails.invalid[0]}` },
-        400,
-        noStore,
-      );
-    }
-    if (parsedEmails.tooMany) {
-      return jsonResponse(
-        req,
-        { ok: false, error: `You can add at most ${MAX_ALERT_RECIPIENTS} emails per alert` },
-        400,
-        noStore,
-      );
+
+    // Recipient resolution:
+    // - Signed-in regular users are locked to their OWN verified login email (prevents email spam abuse)
+    // - Signed-in app owner can optionally specify multiple comma-separated family emails
+    let notifyEmail: string | null = null;
+    if (authUser) {
+      if (isOwnerEmail(authUser.email) && notifyEmailRaw) {
+        const parsed = parseEmailList(notifyEmailRaw, MAX_ALERT_RECIPIENTS);
+        if (parsed.invalid.length > 0) {
+          return jsonResponse(req, { ok: false, error: `Invalid email address: ${parsed.invalid[0]}` }, 400, noStore);
+        }
+        if (parsed.tooMany) {
+          return jsonResponse(req, { ok: false, error: `You can add at most ${MAX_ALERT_RECIPIENTS} emails per alert` }, 400, noStore);
+        }
+        notifyEmail = parsed.emails.length > 0 ? parsed.emails.join(", ") : authUser.email;
+      } else {
+        notifyEmail = authUser.email;
+      }
+    } else if (notifyEmailRaw) {
+      const parsed = parseEmailList(notifyEmailRaw, MAX_ALERT_RECIPIENTS);
+      if (parsed.invalid.length > 0) {
+        return jsonResponse(req, { ok: false, error: `Invalid email address: ${parsed.invalid[0]}` }, 400, noStore);
+      }
+      if (parsed.tooMany) {
+        return jsonResponse(req, { ok: false, error: `You can add at most ${MAX_ALERT_RECIPIENTS} emails per alert` }, 400, noStore);
+      }
+      notifyEmail = parsed.emails.length > 0 ? parsed.emails.join(", ") : null;
     }
 
     if (!isSupabaseConfigured()) {
@@ -209,7 +320,7 @@ export default async function handler(req: Request, _context: Context): Promise<
         {
           ok: true,
           mode: "local",
-          ...getEmailMeta(),
+          ...getSharedMeta(authUser?.email),
           alert: {
             id: `local-${Date.now()}`,
             deviceId,
@@ -229,7 +340,7 @@ export default async function handler(req: Request, _context: Context): Promise<
       );
     }
 
-    const basePayload = {
+    const payload: Record<string, unknown> = {
       device_id: deviceId,
       kind,
       base_currency: baseCurrency,
@@ -238,52 +349,33 @@ export default async function handler(req: Request, _context: Context): Promise<
       direction,
       target_value: targetValue,
       label,
+      notify_email: notifyEmail,
     };
+    if (authUser) {
+      payload.user_id = authUser.id;
+    }
 
     try {
       const inserted = await supabaseRest<SupabaseAlertRow[]>("rate_alerts", {
         method: "POST",
         headers: { Prefer: "return=representation" },
-        body: JSON.stringify({
-          ...basePayload,
-          notify_email: notifyEmail,
-        }),
+        body: JSON.stringify(payload),
       });
       const row = inserted?.[0];
       return jsonResponse(
         req,
-        { ok: true, mode: "supabase", ...getEmailMeta(), alert: row ? mapRow(row) : null },
+        { ok: true, mode: "supabase", ...getSharedMeta(authUser?.email), alert: row ? mapRow(row) : null },
         201,
         noStore,
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to save alert";
-      // Backward-compatible fallback if Supabase table hasn't been migrated with notify_email yet
-      if (message.includes("notify_email")) {
-        if (!notifyEmail) {
-          try {
-            const inserted = await supabaseRest<SupabaseAlertRow[]>("rate_alerts", {
-              method: "POST",
-              headers: { Prefer: "return=representation" },
-              body: JSON.stringify(basePayload),
-            });
-            const row = inserted?.[0];
-            return jsonResponse(
-              req,
-              { ok: true, mode: "supabase", ...getEmailMeta(), alert: row ? mapRow(row) : null },
-              201,
-              noStore,
-            );
-          } catch (retryErr) {
-            const retryMsg = retryErr instanceof Error ? retryErr.message : "Failed to save alert";
-            return jsonResponse(req, { ok: false, error: retryMsg }, 502, noStore);
-          }
-        }
+      if (message.includes("user_id")) {
         return jsonResponse(
           req,
           {
             ok: false,
-            error: "Run db/migration-email-alerts.sql in Supabase SQL Editor to enable per-alert emails.",
+            error: "Run db/migration-user-auth.sql in Supabase SQL Editor to enable user accounts.",
           },
           400,
           noStore,
@@ -293,12 +385,26 @@ export default async function handler(req: Request, _context: Context): Promise<
     }
   }
 
+  // -------------------------------------------------------------------------
+  // DELETE /api/alerts
+  // -------------------------------------------------------------------------
   if (req.method === "DELETE") {
     const id = url.searchParams.get("id")?.trim() ?? "";
     const deviceId = url.searchParams.get("deviceId")?.trim() ?? "";
 
-    if (!UUID_RE.test(id) || !DEVICE_ID_RE.test(deviceId)) {
-      return jsonResponse(req, { ok: false, error: "Invalid id or deviceId" }, 400, noStore);
+    if (!UUID_RE.test(id)) {
+      return jsonResponse(req, { ok: false, error: "Invalid alert id" }, 400, noStore);
+    }
+    if (authEnabled && !authUser) {
+      return jsonResponse(
+        req,
+        { ok: false, authRequired: true, error: "Please sign in to delete your alerts." },
+        401,
+        noStore,
+      );
+    }
+    if (!authEnabled && !DEVICE_ID_RE.test(deviceId)) {
+      return jsonResponse(req, { ok: false, error: "Invalid deviceId" }, 400, noStore);
     }
 
     if (!isSupabaseConfigured()) {
@@ -306,13 +412,14 @@ export default async function handler(req: Request, _context: Context): Promise<
     }
 
     try {
-      await supabaseRest(
-        `rate_alerts?id=eq.${encodeURIComponent(id)}&device_id=eq.${encodeURIComponent(deviceId)}`,
-        {
-          method: "DELETE",
-          headers: { Prefer: "return=minimal" },
-        },
-      );
+      const deleteFilter = authUser
+        ? `rate_alerts?id=eq.${encodeURIComponent(id)}&user_id=eq.${encodeURIComponent(authUser.id)}`
+        : `rate_alerts?id=eq.${encodeURIComponent(id)}&device_id=eq.${encodeURIComponent(deviceId)}`;
+
+      await supabaseRest(deleteFilter, {
+        method: "DELETE",
+        headers: { Prefer: "return=minimal" },
+      });
       return jsonResponse(req, { ok: true, mode: "supabase" }, 200, noStore);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to delete alert";

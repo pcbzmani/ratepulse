@@ -19,10 +19,11 @@ create table if not exists public.rate_snapshots (
 create index if not exists idx_rate_snapshots_captured_at
   on public.rate_snapshots (captured_at desc);
 
--- 2. Device-Scoped Target Rate Alerts (FX pairs & Gold purity targets)
+-- 2. User-Scoped Target Rate Alerts (FX pairs & Gold purity targets)
 create table if not exists public.rate_alerts (
   id uuid primary key default gen_random_uuid(),
   device_id text not null,
+  user_id uuid references auth.users(id) on delete cascade,
   kind text not null check (kind in ('fx', 'gold')),
   base_currency text not null,
   target_currency text not null,
@@ -35,12 +36,16 @@ create table if not exists public.rate_alerts (
   created_at timestamptz not null default now()
 );
 
--- Safe idempotent migration for existing tables created before email alerts
+-- Safe idempotent migrations for existing tables
 alter table public.rate_alerts add column if not exists notify_email text;
 alter table public.rate_alerts add column if not exists last_notified_at timestamptz;
+alter table public.rate_alerts add column if not exists user_id uuid references auth.users(id) on delete cascade;
 
 create index if not exists idx_rate_alerts_device_id
   on public.rate_alerts (device_id, created_at desc);
+
+create index if not exists idx_rate_alerts_user_id
+  on public.rate_alerts (user_id, created_at desc);
 
 -- 3. Optional Device-Scoped Pinned Currency Watchlists
 create table if not exists public.user_watchlists (
@@ -83,6 +88,15 @@ create policy "Service role manage rate_alerts"
   to service_role
   using (true)
   with check (true);
+
+-- Authenticated users can only manage their own alerts (defense-in-depth)
+drop policy if exists "Users manage own rate_alerts" on public.rate_alerts;
+create policy "Users manage own rate_alerts"
+  on public.rate_alerts
+  for all
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
 
 drop policy if exists "Service role manage user_watchlists" on public.user_watchlists;
 create policy "Service role manage user_watchlists"
