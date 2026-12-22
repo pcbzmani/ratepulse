@@ -8,6 +8,7 @@ import {
   Mail,
   Plus,
   Search,
+  Send,
   Trash2,
   X,
 } from "lucide-react";
@@ -72,6 +73,12 @@ interface FxBoardTabProps {
     notifyEmail?: string;
   }) => Promise<void>;
   onDeleteAlert: (id: string) => Promise<void>;
+  onCheckAlertEmails: () => Promise<{
+    ok: boolean;
+    emailsSent: number;
+    alertsTriggered: number;
+    error?: string;
+  }>;
   onConvertPair: (base: string, target: string) => void;
 }
 
@@ -107,6 +114,7 @@ export function FxBoardTab({
   defaultEmailSet,
   onAddAlert,
   onDeleteAlert,
+  onCheckAlertEmails,
   onConvertPair,
 }: FxBoardTabProps) {
   const [baseCurrency, setBaseCurrency] = useState<string>("QAR");
@@ -130,6 +138,51 @@ export function FxBoardTab({
   });
   const [alertError, setAlertError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [checkingEmail, setCheckingEmail] = useState(false);
+  const [checkFeedback, setCheckFeedback] = useState<{
+    kind: "success" | "info" | "error";
+    text: string;
+  } | null>(null);
+
+  const pendingTriggeredCount = useMemo(
+    () =>
+      alerts.reduce((acc, alert) => {
+        if (alert.lastNotifiedAt) return acc;
+        return acc + (evaluateAlert(alert, data).triggered ? 1 : 0);
+      }, 0),
+    [alerts, data],
+  );
+
+  const handleCheckEmailsNow = async () => {
+    setCheckingEmail(true);
+    setCheckFeedback(null);
+    try {
+      const res = await onCheckAlertEmails();
+      if (!res.ok) {
+        setCheckFeedback({
+          kind: "error",
+          text: res.error || "Email send failed — verify SMTP_USER and SMTP_PASS in Netlify.",
+        });
+      } else if (res.emailsSent > 0) {
+        setCheckFeedback({
+          kind: "success",
+          text: `Sent ${res.emailsSent} alert email${res.emailsSent > 1 ? "s" : ""}! Check your inbox (and Spam folder just in case).`,
+        });
+      } else {
+        setCheckFeedback({
+          kind: "info",
+          text: "No new triggered alerts waiting to be emailed right now.",
+        });
+      }
+    } catch (err) {
+      setCheckFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not check/send alert emails.",
+      });
+    } finally {
+      setCheckingEmail(false);
+    }
+  };
 
   const currentPreviewValue =
     alertKind === "gold"
@@ -252,8 +305,36 @@ export function FxBoardTab({
                 {emailConfigured ? "Email Alerts · Daily (1×)" : "Email Pending Setup"}
               </span>
             )}
+
+            {alertsMode === "supabase" && emailConfigured && pendingTriggeredCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleCheckEmailsNow()}
+                disabled={checkingEmail}
+                className="inline-flex items-center gap-1.5 min-h-[28px] px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors"
+              >
+                <Send className="w-3 h-3" />
+                {checkingEmail
+                  ? "Sending..."
+                  : `Send Triggered Email (${pendingTriggeredCount})`}
+              </button>
+            )}
           </div>
         </div>
+
+        {checkFeedback && (
+          <div
+            className={`mb-3 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+              checkFeedback.kind === "success"
+                ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200"
+                : checkFeedback.kind === "error"
+                  ? "border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200"
+                  : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+            }`}
+          >
+            {checkFeedback.text}
+          </div>
+        )}
 
         {/* Create Alert Form */}
         <form

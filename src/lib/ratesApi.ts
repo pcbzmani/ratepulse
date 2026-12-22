@@ -409,3 +409,42 @@ export async function removeAlert(id: string, deviceId: string): Promise<void> {
     // Local delete already handled by caller
   }
 }
+
+export async function checkAndSendAlertEmails(deviceId: string): Promise<{
+  ok: boolean;
+  emailsSent: number;
+  alertsTriggered: number;
+  error?: string;
+  alerts?: RateAlert[];
+}> {
+  const res = await fetchWithTimeout(
+    "/api/alerts",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ action: "check", deviceId }),
+    },
+    15000,
+  );
+  const ct = res.headers.get("content-type") ?? "";
+  if (!ct.includes("application/json")) {
+    throw new Error(`Unexpected response (${res.status})`);
+  }
+  const json = (await res.json()) as {
+    ok?: boolean;
+    emailsSent?: number;
+    alertsTriggered?: number;
+    error?: string;
+    alerts?: RateAlert[];
+  };
+  if (Array.isArray(json.alerts)) {
+    saveLocalAlerts(json.alerts);
+  }
+  return {
+    ok: Boolean(json.ok),
+    emailsSent: json.emailsSent ?? 0,
+    alertsTriggered: json.alertsTriggered ?? 0,
+    error: json.error,
+    alerts: json.alerts,
+  };
+}

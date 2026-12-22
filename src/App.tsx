@@ -13,6 +13,7 @@ import {
 import { getSortedCurrencyCodes } from "./data/currencies";
 import { formatRelativeTime, getOrCreateDeviceId } from "./lib/format";
 import {
+  checkAndSendAlertEmails,
   createAlert,
   fetchLiveRates,
   loadAlerts,
@@ -133,6 +134,7 @@ export default function App() {
   const triggeredCount = useMemo(() => {
     if (!data) return 0;
     return alerts.reduce((acc, alert) => {
+      if (alert.lastNotifiedAt) return acc;
       const { triggered } = evaluateAlert(alert, data);
       return acc + (triggered ? 1 : 0);
     }, 0);
@@ -178,6 +180,14 @@ export default function App() {
       return next;
     });
     await removeAlert(id, deviceId);
+  };
+
+  const handleCheckAlertEmails = async () => {
+    const res = await checkAndSendAlertEmails(deviceId);
+    if (Array.isArray(res.alerts)) {
+      setAlerts(res.alerts);
+    }
+    return res;
   };
 
   const tabs: Array<{ id: TabId; label: string; shortLabel: string; icon: typeof ArrowLeftRight }> = [
@@ -368,6 +378,7 @@ export default function App() {
                 defaultEmailSet={defaultEmailSet}
                 onAddAlert={handleAddAlert}
                 onDeleteAlert={handleDeleteAlert}
+                onCheckAlertEmails={handleCheckAlertEmails}
                 onConvertPair={handleConvertPair}
               />
             )}

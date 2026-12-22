@@ -1,5 +1,6 @@
 import type { Config, Context } from "@netlify/functions";
 import {
+  fetchUnifiedMarketData,
   getDefaultAlertRecipients,
   getEmailProvider,
   isEmailConfigured,
@@ -8,6 +9,7 @@ import {
   MAX_ALERT_RECIPIENTS,
   optionsResponse,
   parseEmailList,
+  processDueAlertEmails,
   supabaseRest,
 } from "./_shared.mts";
 
@@ -104,6 +106,57 @@ export default async function handler(req: Request, _context: Context): Promise<
     }
 
     const deviceId = String(body.deviceId ?? "").trim();
+
+    // On-demand check for this device's triggered un-notified alerts (still strictly one-time)
+    if (body.action === "check") {
+      if (!DEVICE_ID_RE.test(deviceId)) {
+        return jsonResponse(req, { ok: false, error: "Invalid deviceId" }, 400, noStore);
+      }
+      if (!isSupabaseConfigured()) {
+        return jsonResponse(
+          req,
+          { ok: false, error: "Cloud storage is not connected" },
+          400,
+          noStore,
+        );
+      }
+      if (!isEmailConfigured()) {
+        return jsonResponse(
+          req,
+          { ok: false, error: "Email delivery is not configured yet in Netlify" },
+          400,
+          noStore,
+        );
+      }
+
+      try {
+        const data = await fetchUnifiedMarketData();
+        const result = await processDueAlertEmails({ data, deviceId });
+        const updatedRows = await supabaseRest<SupabaseAlertRow[]>(
+          `rate_alerts?device_id=eq.${encodeURIComponent(deviceId)}&order=created_at.desc&limit=50`,
+        );
+        return jsonResponse(
+          req,
+          {
+            ok: result.emailErrors === 0,
+            mode: "supabase",
+            ...getEmailMeta(),
+            alertsChecked: result.alertsChecked,
+            alertsTriggered: result.alertsTriggered,
+            emailsSent: result.emailsSent,
+            emailErrors: result.emailErrors,
+            error: result.errorMessages[0] ?? undefined,
+            alerts: (updatedRows ?? []).map(mapRow),
+          },
+          result.emailErrors > 0 ? 502 : 200,
+          noStore,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Alert check failed";
+        return jsonResponse(req, { ok: false, error: message }, 502, noStore);
+      }
+    }
+
     const kind = String(body.kind ?? "").toLowerCase();
     const baseCurrency = String(body.baseCurrency ?? (kind === "gold" ? "XAU" : "")).toUpperCase();
     const targetCurrency = String(body.targetCurrency ?? "").toUpperCase();
