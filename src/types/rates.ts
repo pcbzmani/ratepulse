@@ -71,3 +71,27 @@ export interface CurrencyMeta {
   symbol: string;
   flag: string;
 }
+
+export interface RemittanceProviderQuote {
+  id: string;
+  name: string;
+  url: string;
+  rateType: string;
+  /** Normalized remittance transfer rates: 1 QAR = X <CURRENCY> */
+  rates: Record<string, number>;
+  fetchedAt: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface DailyRemittancePayload {
+  ok: true;
+  base: "QAR";
+  /** Calendar date in Asia/Qatar (UTC+3), YYYY-MM-DD */
+  capturedDate: string;
+  capturedAt: string;
+  source: "supabase-daily" | "live-crawl";
+  providers: RemittanceProviderQuote[];
+  /** True when loaded from localStorage daily cache */
+  fromCache?: boolean;
+}

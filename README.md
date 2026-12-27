@@ -11,6 +11,7 @@ RatePulse is a fast, mobile-first financial utility built with **React 18, TypeS
 - **Multi-Currency Converter (`QAR ↔ INR` & 150+ Currencies)**
   - Instant mid-market conversion with quick amount chips (`100` to `10,000`), 1-tap swap, searchable currency picker with country flags, and 1-tap copy.
   - **Multi-Currency Watchlist** persisted in `localStorage` (`INR`, `QAR`, `USD`, `AED`, `SAR`, `EUR`, `GBP`, `SGD` + custom pins).
+  - **Daily Qatar Exchange House Remittance Rates (1×/day)** crawled once daily (07:00 AM Doha / 04:00 UTC) from Global Exchange, Gulf Exchange, City Exchange, Al Zaman Exchange, and Eastern Exchange with best-rate ranking, spread vs mid-market, and 1-tap handoff to the Spread Simulator.
   - **Remittance & Bank Spread Simulator** to calculate real landed payout after exchange-house margin (`0%–3%`) and flat transfer fees.
   - **Interactive 7D / 30D / 90D FX Trend Chart** with hover/tap daily inspection and High/Low/Average summary.
 - **Live Gold & Silver Bullion Board**
@@ -31,21 +32,25 @@ RatePulse is a fast, mobile-first financial utility built with **React 18, TypeS
 ```text
 Browser (React 18 + Vite 6 + Tailwind CSS v4)
    │
-   ├── GET /api/rates    ──▶ Netlify Function (Durable CDN Cache: 60s + 300s SWR)
-   │                            ├── open.er-api.com (primary FX, 160+ currencies)
-   │                            ├── frankfurter.dev (fallback FX + ECB historical series)
-   │                            ├── api.gold-api.com (primary XAU/XAG spot)
-   │                            └── Yahoo Finance v8 (24h deltas + GC=F / SI=F fallback)
+   ├── GET /api/rates      ──▶ Netlify Function (Durable CDN Cache: 60s + 300s SWR)
+   │                              ├── open.er-api.com (primary FX, 160+ currencies)
+   │                              ├── frankfurter.dev (fallback FX + ECB historical series)
+   │                              ├── api.gold-api.com (primary XAU/XAG spot)
+   │                              └── Yahoo Finance v8 (24h deltas + GC=F / SI=F fallback)
    │
-   ├── GET /api/history  ──▶ Netlify Function (Durable CDN Cache: 30m + 1h SWR)
-   │                            └── Supabase rate_snapshots → Frankfurter (+ USD peg) / Yahoo GC=F
+   ├── GET /api/remittance ──▶ Netlify Function (Once-Daily Supabase + Durable 24h CDN Cache)
+   │                              └── Qatar exchange houses (Global, Gulf, City, Al Zaman, Eastern)
    │
-   ├── /api/alerts       ──▶ Netlify Function (GET / POST / DELETE)
-   │                            └── Supabase rate_alerts (graceful localStorage fallback if unset)
+   ├── GET /api/history    ──▶ Netlify Function (Durable CDN Cache: 30m + 1h SWR)
+   │                              └── Supabase rate_snapshots → Frankfurter (+ USD peg) / Yahoo GC=F
    │
-   └── snapshot-cron     ──▶ Scheduled Netlify Function (once daily at 04:00 UTC: "0 4 * * *")
-                                ├── Persists daily FX + Gold/Silver snapshot to Supabase Postgres
-                                └── Evaluates un-notified rate_alerts once daily & emails each user once
+   ├── /api/alerts         ──▶ Netlify Function (GET / POST / DELETE)
+   │                              └── Supabase rate_alerts (graceful localStorage fallback if unset)
+   │
+   └── snapshot-cron       ──▶ Scheduled Netlify Function (once daily at 04:00 UTC: "0 4 * * *")
+                                  ├── Persists daily FX + Gold/Silver snapshot to Supabase Postgres
+                                  ├── Crawls & stores daily Qatar exchange house remittance rates
+                                  └── Evaluates un-notified rate_alerts once daily & emails each user once
 ```
 
 ---
@@ -55,6 +60,7 @@ Browser (React 18 + Vite 6 + Tailwind CSS v4)
 | Feed | Primary Provider | Fallback / Enrichment |
 | :--- | :--- | :--- |
 | **Live FX (160+ currencies)** | `open.er-api.com/v6/latest/USD` | `api.frankfurter.dev/v1/latest?base=USD` + official USD pegs (`QAR`, `AED`, `SAR`, `BHD`, `OMR`) |
+| **Daily Qatar Remittance Rates** | Public HTML rate boards: `globalexchange.com.qa`, `gulfexchange.com.qa`, `cityexchange.qa`, `alzamanexchange.com.qa`, `easternexchange.com.qa` | Stored once daily in Supabase `remittance_snapshots` + Netlify 24h Durable CDN Cache |
 | **Live Gold & Silver Spot** | `api.gold-api.com/price/XAU` & `XAG` | Yahoo Finance v8 (`GC=F`, `SI=F`) + 24h change % |
 | **Historical FX & Gold** | Supabase `rate_snapshots` (when configured) | `api.frankfurter.dev` (with QAR `3.64` USD peg math) & Yahoo Finance v8 |
 
@@ -62,15 +68,15 @@ Browser (React 18 + Vite 6 + Tailwind CSS v4)
 
 ## Optional 3-Step Free Supabase Postgres Setup
 
-RatePulse works out of the box on Netlify with **zero database setup** (using Netlify Durable CDN Cache + `localStorage`). To enable automated 6-hourly historical snapshots and cloud-synced target alerts:
+RatePulse works out of the box on Netlify with **zero database setup** (using Netlify Durable CDN Cache + `localStorage`). To enable automated daily historical & remittance snapshots and cloud-synced target alerts:
 
 1. **Create a free Supabase project** at [supabase.com](https://supabase.com/) and open the **SQL Editor**.
-2. **Run [`db/supabase-schema.sql`](./db/supabase-schema.sql)** to create `rate_snapshots`, `rate_alerts`, `user_watchlists`, indexes, and RLS policies.
+2. **Run [`db/supabase-schema.sql`](./db/supabase-schema.sql)** to create `rate_snapshots`, `remittance_snapshots`, `rate_alerts`, `user_watchlists`, indexes, and RLS policies.
 3. **Add two environment variables** in **Netlify Dashboard → Site Configuration → Environment Variables** (see `.env.example`):
    - `SUPABASE_URL` — your Supabase project URL (`https://<ref>.supabase.co`)
    - `SUPABASE_SERVICE_ROLE_KEY` — your Supabase `service_role` key (server-side only; never exposed to the browser)
 
-Redeploy your Netlify site and `/api/rates`, `/api/history`, `/api/alerts`, and `snapshot-cron` will automatically connect to Postgres.
+Redeploy your Netlify site and `/api/rates`, `/api/remittance`, `/api/history`, `/api/alerts`, and `snapshot-cron` will automatically connect to Postgres.
 
 ### Optional: Daily One-Time Email Alerts
 
@@ -80,7 +86,7 @@ Once Supabase is connected, enable automatic **once-daily** email notifications 
 - **Option B — Resend API (Free 3,000/mo):** `RESEND_API_KEY` and optional `ALERT_TO_EMAIL` (plus optional `ALERT_FROM_EMAIL`).
 - Each user creating an alert can enter **their own email (or multiple comma-separated emails)** directly in the alert form so alerts go straight to whoever created them.
 
-If your `rate_alerts` table was created earlier, run [`db/migration-email-alerts.sql`](./db/migration-email-alerts.sql) and [`db/migration-user-auth.sql`](./db/migration-user-auth.sql) in the Supabase SQL Editor.
+If your database was set up earlier, run [`db/migration-email-alerts.sql`](./db/migration-email-alerts.sql), [`db/migration-user-auth.sql`](./db/migration-user-auth.sql), and [`db/migration-remittance-rates.sql`](./db/migration-remittance-rates.sql) in the Supabase SQL Editor.
 
 ### Optional: Individual User Login (Supabase Auth)
 

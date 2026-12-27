@@ -21,6 +21,7 @@ import {
 } from "../lib/format";
 import type { RatesPayload } from "../types/rates";
 import { CurrencySelect } from "./CurrencySelect";
+import { RemittanceRatesCard } from "./RemittanceRatesCard";
 import { TrendChart } from "./TrendChart";
 
 interface ConverterTabProps {
@@ -371,6 +372,18 @@ export function ConverterTab({
           </button>
         )}
       </section>
+
+      {/* Daily Crawled Qatar Exchange House Remittance Rates */}
+      <RemittanceRatesCard
+        data={data}
+        fromCurrency={fromCurrency}
+        toCurrency={toCurrency}
+        amount={numericAmount}
+        onApplySpread={(nextSpread) => {
+          setSpreadPct(nextSpread);
+          setSpreadOpen(true);
+        }}
+      />
 
       {/* Collapsible Remittance / Bank Spread Simulator */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">

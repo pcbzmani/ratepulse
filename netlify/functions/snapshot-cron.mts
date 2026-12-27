@@ -1,4 +1,5 @@
 import type { Config } from "@netlify/functions";
+import { crawlQatarRemittanceRates } from "./_remittance.mts";
 import {
   fetchUnifiedMarketData,
   isEmailConfigured,
@@ -22,6 +23,8 @@ export default async function handler(): Promise<Response> {
   try {
     const data = await fetchUnifiedMarketData();
     let snapshotInserted = false;
+    let remittanceInserted = false;
+    let remittanceProvidersOk = 0;
 
     // 1. Persist the daily market snapshot into Supabase Postgres
     try {
@@ -45,7 +48,31 @@ export default async function handler(): Promise<Response> {
       );
     }
 
-    // 2. Evaluate all active (un-notified) target alerts once per day and send one-time emails
+    // 2. Crawl Qatar exchange house remittance rates once daily and persist snapshot
+    try {
+      const remit = await crawlQatarRemittanceRates(data.rates);
+      remittanceProvidersOk = remit.providers.filter((p) => p.ok).length;
+      if (remittanceProvidersOk > 0) {
+        await supabaseRest("remittance_snapshots?on_conflict=captured_date", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify({
+            captured_date: remit.capturedDate,
+            captured_at: remit.capturedAt,
+            base_currency: remit.base,
+            providers: remit.providers,
+          }),
+        });
+        remittanceInserted = true;
+      }
+    } catch (remitErr) {
+      console.error(
+        "[snapshot-cron] Daily remittance crawl/insert failed:",
+        remitErr instanceof Error ? remitErr.message : remitErr,
+      );
+    }
+
+    // 3. Evaluate all active (un-notified) target alerts once per day and send one-time emails
     let alertSummary = {
       alertsChecked: 0,
       alertsTriggered: 0,
@@ -67,6 +94,8 @@ export default async function handler(): Promise<Response> {
       ok: true,
       capturedAt: data.updatedAt,
       snapshotInserted,
+      remittanceInserted,
+      remittanceProvidersOk,
       emailEnabled: isEmailConfigured(),
       alertsChecked: alertSummary.alertsChecked,
       alertsTriggered: alertSummary.alertsTriggered,
@@ -75,7 +104,7 @@ export default async function handler(): Promise<Response> {
     };
 
     console.log(
-      `[snapshot-cron] Daily run done: snapshot=${snapshotInserted}, checked=${summary.alertsChecked}, triggered=${summary.alertsTriggered}, emailed=${summary.emailsSent}, errors=${summary.emailErrors}`,
+      `[snapshot-cron] Daily run done: snapshot=${snapshotInserted}, remittance=${remittanceInserted}(${remittanceProvidersOk}), checked=${summary.alertsChecked}, triggered=${summary.alertsTriggered}, emailed=${summary.emailsSent}, errors=${summary.emailErrors}`,
     );
 
     return new Response(JSON.stringify(summary), {
@@ -93,7 +122,7 @@ export default async function handler(): Promise<Response> {
 }
 
 // Runs once daily at 04:00 UTC (07:00 AM Doha / 09:30 AM IST):
-// persists daily market snapshot & sends one-time email alerts to each alert's user email(s).
+// persists daily market + Qatar remittance snapshots & sends one-time email alerts.
 export const config: Config = {
   schedule: "0 4 * * *",
 };

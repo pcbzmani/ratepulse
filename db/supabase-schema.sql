@@ -54,6 +54,18 @@ create table if not exists public.user_watchlists (
   updated_at timestamptz not null default now()
 );
 
+-- 4. Daily Qatar Remittance / Exchange House Snapshots (populated once daily by snapshot-cron.mts)
+create table if not exists public.remittance_snapshots (
+  id bigint generated always as identity primary key,
+  captured_date date not null unique,
+  captured_at timestamptz not null default now(),
+  base_currency text not null default 'QAR',
+  providers jsonb not null
+);
+
+create index if not exists idx_remittance_snapshots_captured_date
+  on public.remittance_snapshots (captured_date desc);
+
 -- ============================================================================
 -- Row-Level Security (RLS) Policies
 -- Note: Netlify Functions use SUPABASE_SERVICE_ROLE_KEY (server-side only),
@@ -63,6 +75,7 @@ create table if not exists public.user_watchlists (
 alter table public.rate_snapshots enable row level security;
 alter table public.rate_alerts enable row level security;
 alter table public.user_watchlists enable row level security;
+alter table public.remittance_snapshots enable row level security;
 
 -- Public read-only access to historical market snapshots
 drop policy if exists "Public read rate_snapshots" on public.rate_snapshots;
@@ -72,10 +85,26 @@ create policy "Public read rate_snapshots"
   to anon, authenticated
   using (true);
 
+-- Public read-only access to daily remittance snapshots
+drop policy if exists "Public read remittance_snapshots" on public.remittance_snapshots;
+create policy "Public read remittance_snapshots"
+  on public.remittance_snapshots
+  for select
+  to anon, authenticated
+  using (true);
+
 -- Explicit service_role policies (defense-in-depth; anon cannot read/write private device data)
 drop policy if exists "Service role manage rate_snapshots" on public.rate_snapshots;
 create policy "Service role manage rate_snapshots"
   on public.rate_snapshots
+  for all
+  to service_role
+  using (true)
+  with check (true);
+
+drop policy if exists "Service role manage remittance_snapshots" on public.remittance_snapshots;
+create policy "Service role manage remittance_snapshots"
+  on public.remittance_snapshots
   for all
   to service_role
   using (true)

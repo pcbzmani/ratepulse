@@ -1,4 +1,5 @@
 import type {
+  DailyRemittancePayload,
   GoldPurity,
   HistoryDays,
   HistoryPoint,
@@ -10,6 +11,7 @@ import { PURITY_INFO, TROY_OZ_GRAMS } from "./format";
 
 const RATES_CACHE_KEY = "rp_last_rates_v1";
 const ALERTS_CACHE_KEY = "rp_alerts_v1";
+const REMITTANCE_CACHE_KEY = "rp_remittance_daily_v1";
 
 const FIXED_USD_PEGS: Record<string, number> = {
   USD: 1,
@@ -501,4 +503,70 @@ export async function checkAndSendAlertEmails(
     error: json.error,
     alerts: json.alerts,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Daily Qatar Remittance / Exchange House Rates (once-daily cached)
+// ---------------------------------------------------------------------------
+
+function getTodayQatarDate(): string {
+  const dohaMs = Date.now() + 3 * 60 * 60 * 1000;
+  return new Date(dohaMs).toISOString().slice(0, 10);
+}
+
+export function readCachedRemittance(): DailyRemittancePayload | null {
+  try {
+    const raw = localStorage.getItem(REMITTANCE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DailyRemittancePayload;
+    if (parsed && parsed.ok && Array.isArray(parsed.providers)) {
+      return { ...parsed, fromCache: true };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedRemittance(payload: DailyRemittancePayload): void {
+  try {
+    const { fromCache: _ignored, ...clean } = payload;
+    localStorage.setItem(REMITTANCE_CACHE_KEY, JSON.stringify(clean));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function fetchDailyRemittanceRates(): Promise<DailyRemittancePayload | null> {
+  const cached = readCachedRemittance();
+  const todayDoha = getTodayQatarDate();
+
+  // Already fetched today's daily snapshot on this device — avoid unnecessary calls
+  if (
+    cached &&
+    cached.capturedDate === todayDoha &&
+    cached.providers.some((p) => p.ok)
+  ) {
+    return cached;
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      "/api/remittance",
+      { headers: { Accept: "application/json" } },
+      12000,
+    );
+    const ct = res.headers.get("content-type") ?? "";
+    if (res.ok && ct.includes("application/json")) {
+      const json = (await res.json()) as DailyRemittancePayload;
+      if (json && json.ok && Array.isArray(json.providers) && json.providers.some((p) => p.ok)) {
+        saveCachedRemittance(json);
+        return json;
+      }
+    }
+  } catch {
+    // Graceful fallback to last cached daily snapshot if available
+  }
+
+  return cached;
 }
